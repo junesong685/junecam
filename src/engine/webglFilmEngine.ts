@@ -881,9 +881,10 @@ export class WebGLFilmEngine {
     const dims = computeOutputDimensions(srcW, srcH, recipe.aspectRatio, recipe.aspectFraming);
     const { outW, outH, cropRect, activeRect } = dims;
 
-    // Offscreen dedicated WebGL2 engine so we never flicker or disturb the live viewfinder canvas!
-    const tileCanvas = document.createElement('canvas');
-    const exporter = new WebGLFilmEngine(tileCanvas);
+    // Reuse a single persistent offscreen WebGL2 exporter context across shots!
+    // Creating & losing a brand-new WebGL2 context on every shutter press stalls mobile Safari GPUs.
+    const exporter = getSharedOffscreenExporter();
+    const tileCanvas = exporter.canvas;
     if (lut) exporter.uploadLut(lut);
 
     const safeTileCap = Math.min(exporter.maxTextureSize, 2560);
@@ -1029,8 +1030,9 @@ export class WebGLFilmEngine {
       drawDateStampOnCanvas(outCtx, outW, outH, recipe.dateFormat, recipe.dateStyle, stampDate, activeRect);
     }
 
-    // Clean up offscreen GPU resources immediately so mobile VRAM stays light
-    exporter.dispose(true);
+    // Keep shared offscreen exporter warm (do NOT loseContext between rapid mobile shutter shots!)
+    tileCanvas.width = 1;
+    tileCanvas.height = 1;
 
     // 3. Encode at maximum quality + preserve original JPEG EXIF/GPS/camera metadata!
     const mime = format === 'png-lossless' ? 'image/png' : 'image/jpeg';
@@ -1178,4 +1180,16 @@ function getReusableHistCanvas(w: number, h: number): HTMLCanvasElement {
   if (histCanvas.width !== w) histCanvas.width = w;
   if (histCanvas.height !== h) histCanvas.height = h;
   return histCanvas;
+}
+
+let sharedOffscreenExporter: WebGLFilmEngine | null = null;
+function getSharedOffscreenExporter(): WebGLFilmEngine {
+  if (sharedOffscreenExporter && !sharedOffscreenExporter.gl.isContextLost()) {
+    return sharedOffscreenExporter;
+  }
+  const c = document.createElement('canvas');
+  c.width = 1;
+  c.height = 1;
+  sharedOffscreenExporter = new WebGLFilmEngine(c);
+  return sharedOffscreenExporter;
 }

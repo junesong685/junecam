@@ -104,6 +104,8 @@ export interface SourcePhoto {
   name: string;
   image: HTMLImageElement;
   objectUrl: string;
+  /** Original raw file/capture blob preserved for IndexedDB caching & lossless re-developing */
+  rawBlob?: Blob;
   naturalWidth: number;
   naturalHeight: number;
   fileSizeBytes: number | null;
@@ -118,7 +120,14 @@ export interface FilmRollShot {
   createdAt: number;
   name: string;
   thumbUrl: string;
-  sourcePhoto: SourcePhoto;
+  /** Lazy-hydrated or live source photo for non-destructive re-developing */
+  sourcePhoto?: SourcePhoto;
+  /** Stored original raw blob (persisted in IndexedDB) */
+  sourceBlob: Blob;
+  sourceName: string;
+  sourceWidth: number;
+  sourceHeight: number;
+  sourceMime: string;
   recipe: FilmRecipe;
   outputWidth: number;
   outputHeight: number;

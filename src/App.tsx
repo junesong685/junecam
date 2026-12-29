@@ -4,7 +4,6 @@ import {
   Camera,
   Check,
   Columns2,
-  Download,
   Film,
   ImagePlus,
   LayoutGrid,
@@ -37,12 +36,21 @@ import { parseJpegExif } from './engine/exifUtils';
 import { computeOutputDimensions, WebGLFilmEngine } from './engine/webglFilmEngine';
 import { formatDateStampText } from './engine/dateStamp';
 import { playDialTick, playShutterSound } from './engine/shutterAudio';
+import {
+  clearAllShotsFromDb,
+  deleteShotFromDb,
+  loadAllShotsFromDb,
+  saveShotToDb,
+  StoredShotRecord,
+} from './engine/filmRollDb';
 import { HistogramOverlay } from './components/HistogramOverlay';
 import { WbShiftPad } from './components/WbShiftPad';
 import { LutLibrarySheet } from './components/LutLibrarySheet';
 import { FilmRollSheet } from './components/FilmRollSheet';
 
 type DeckTab = 'filter' | 'tone' | 'texture' | 'frame';
+
+const RECIPE_STORAGE_KEY = 'junecam_recipe_v1';
 
 const SAMPLES = [
   { id: 'cafe', label: '人像', path: './samples/cafe_portrait.jpg' },
@@ -137,12 +145,34 @@ async function decodePhotoFromBlob(
     name,
     image,
     objectUrl,
+    rawBlob: blob,
     naturalWidth: image.naturalWidth,
     naturalHeight: image.naturalHeight,
     fileSizeBytes: blob.size,
     mimeType: blob.type || 'image/jpeg',
     exif,
     isSample,
+  };
+}
+
+function hydrateStoredShot(rec: StoredShotRecord): FilmRollShot {
+  return {
+    id: rec.id,
+    createdAt: rec.createdAt,
+    name: rec.name,
+    thumbUrl: URL.createObjectURL(rec.thumbBlob),
+    sourceBlob: rec.sourceBlob,
+    sourceName: rec.sourceName,
+    sourceWidth: rec.sourceWidth,
+    sourceHeight: rec.sourceHeight,
+    sourceMime: rec.sourceMime,
+    recipe: rec.recipe,
+    outputWidth: rec.outputWidth,
+    outputHeight: rec.outputHeight,
+    exportFormat: rec.exportFormat,
+    outputBytes: rec.outputBytes,
+    outputUrl: URL.createObjectURL(rec.outputBlob),
+    blob: rec.outputBlob,
   };
 }
 
@@ -155,7 +185,36 @@ function triggerBlobDownload(url: string, filename: string): void {
   document.body.removeChild(a);
 }
 
+function loadSavedRecipe(): { recipe: FilmRecipe; format: ExportFormat } {
+  try {
+    const raw = localStorage.getItem(RECIPE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        recipe: { ...DEFAULT_RECIPE, ...(parsed.recipe ?? {}) },
+        format: parsed.format === 'png-lossless' ? 'png-lossless' : 'jpeg98',
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { recipe: DEFAULT_RECIPE, format: 'jpeg98' };
+}
+
+interface DevelopJob {
+  id: string;
+  rawBlob: Blob;
+  sourcePhoto?: SourcePhoto;
+  sourceName: string;
+  recipe: FilmRecipe;
+  lutData: LoadedLut3D | null;
+  lutCode: string;
+  format: ExportFormat;
+}
+
 export default function App() {
+  const initialPrefs = useMemo(() => loadSavedRecipe(), []);
+
   // 35 Unified LUTs
   const [luts, setLuts] = useState<LutEntry[]>([]);
   const [filterCat, setFilterCat] = useState<LutCategory>('all');
@@ -174,8 +233,8 @@ export default function App() {
   const [sourcePhoto, setSourcePhoto] = useState<SourcePhoto | null>(null);
 
   // Recipe & Export
-  const [recipe, setRecipe] = useState<FilmRecipe>(DEFAULT_RECIPE);
-  const [exportFormat, setExportFormat] = useState<ExportFormat>('jpeg98');
+  const [recipe, setRecipe] = useState<FilmRecipe>(initialPrefs.recipe);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>(initialPrefs.format);
 
   // Clean UI State
   const [deckTab, setDeckTab] = useState<DeckTab>('filter');
@@ -188,7 +247,7 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [studioWide, setStudioWide] = useState(false);
   const [shutterFlash, setShutterFlash] = useState(false);
-  const [developing, setDeveloping] = useState(false);
+  const [pendingCount, setPendingCount] = useState(0);
   const [filmRoll, setFilmRoll] = useState<FilmRollShot[]>([]);
   const [afPulse, setAfPulse] = useState<{ x: number; y: number; visible: boolean }>({
     x: 50,
@@ -212,26 +271,34 @@ export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const engineRef = useRef<WebGLFilmEngine | null>(null);
+  const snapCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const jobQueueRef = useRef<DevelopJob[]>([]);
+  const processingQueueRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
   const afTimerRef = useRef<number | null>(null);
   const swipeHudTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const pointerStartRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const splitDragRef = useRef(false);
+  const modeRef = useRef(mode);
+  const facingRef = useRef(facingMode);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const nativeCamInputRef = useRef<HTMLInputElement>(null);
   const cubeInputRef = useRef<HTMLInputElement>(null);
 
+  modeRef.current = mode;
+  facingRef.current = facingMode;
+
   const showToast = useCallback((text: string, ok = true) => {
     setToast({ text, ok });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3000);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2400);
   }, []);
 
   const showSwipeHud = useCallback((text: string) => {
     setSwipeHud(text);
     if (swipeHudTimerRef.current) window.clearTimeout(swipeHudTimerRef.current);
-    swipeHudTimerRef.current = window.setTimeout(() => setSwipeHud(null), 950);
+    swipeHudTimerRef.current = window.setTimeout(() => setSwipeHud(null), 900);
   }, []);
 
   const triggerAfPulse = useCallback((xPct = 50, yPct = 50) => {
@@ -239,10 +306,19 @@ export default function App() {
     if (afTimerRef.current) window.clearTimeout(afTimerRef.current);
     afTimerRef.current = window.setTimeout(() => {
       setAfPulse((prev) => ({ ...prev, visible: false }));
-    }, 640);
+    }, 600);
   }, []);
 
-  // 1. Load 35-LUT Manifest
+  // Persist user's active recipe & export format across sessions
+  useEffect(() => {
+    try {
+      localStorage.setItem(RECIPE_STORAGE_KEY, JSON.stringify({ recipe, format: exportFormat }));
+    } catch {
+      // ignore quota errors
+    }
+  }, [recipe, exportFormat]);
+
+  // 1. Load 35-LUT Manifest & Hydrate Persistent IndexedDB Film Roll on boot!
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -255,26 +331,51 @@ export default function App() {
         showToast('滤镜配置加载失败，请刷新重试', false);
       }
     })();
+
+    (async () => {
+      const records = await loadAllShotsFromDb();
+      if (cancelled || records.length === 0) return;
+      const hydrated = records.map(hydrateStoredShot);
+      setFilmRoll(hydrated);
+    })();
+
     return () => {
       cancelled = true;
     };
   }, [showToast]);
 
-  // 2. Initialize WebGL2 Film Engine
+  // 2. Initialize WebGL2 Film Engine + handle iOS GPU context loss recovery
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    try {
-      const engine = new WebGLFilmEngine(canvas);
-      engineRef.current = engine;
-      return () => {
-        engine.dispose(false);
-        engineRef.current = null;
-      };
-    } catch (err) {
-      console.error(err);
-      showToast(err instanceof Error ? err.message : 'WebGL2 初始化失败', false);
-    }
+
+    const initEngine = () => {
+      try {
+        engineRef.current?.dispose(false);
+        engineRef.current = new WebGLFilmEngine(canvas);
+      } catch (err) {
+        console.error(err);
+        showToast(err instanceof Error ? err.message : 'WebGL2 初始化失败', false);
+      }
+    };
+
+    initEngine();
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+    const onContextRestored = () => {
+      initEngine();
+    };
+    canvas.addEventListener('webglcontextlost', onContextLost, false);
+    canvas.addEventListener('webglcontextrestored', onContextRestored, false);
+
+    return () => {
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
+      engineRef.current?.dispose(false);
+      engineRef.current = null;
+    };
   }, [showToast]);
 
   // 3. Load active 3D LUT binary
@@ -303,7 +404,7 @@ export default function App() {
     };
   }, [activeLutEntry, showToast]);
 
-  // 4. Live Camera Stream Lifecycle (Camera-First!)
+  // 4. Live Camera Stream Lifecycle + Auto-Resume on Return from Background / Share Sheet!
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
@@ -330,7 +431,7 @@ export default function App() {
         setCameraState('error');
         setCameraError(
           isInsecureRemote
-            ? '手机浏览器需在 HTTPS 链接下开启实时镜头（上线 GitHub Pages 后即可打开即拍）；现在也可点下方用系统原相机或样张体验。'
+            ? '手机浏览器需在 HTTPS 链接下开启实时镜头；现在也可点下方用系统原相机或样张体验。'
             : '当前环境不支持网页实时镜头，请点击下方体验样张或导入相册原图。'
         );
         return;
@@ -356,7 +457,6 @@ export default function App() {
           setCameraState('active');
           triggerAfPulse(50, 50);
 
-          // Probe hardware optical zoom capability
           const track = stream.getVideoTracks()[0];
           const caps = track?.getCapabilities?.() as { zoom?: { min: number; max: number } } | undefined;
           if (caps?.zoom && caps.zoom.max > caps.zoom.min) {
@@ -368,13 +468,31 @@ export default function App() {
         setCameraState('error');
         setCameraError(
           isInsecureRemote
-            ? '局域网 HTTP 无法唤起手机实时镜头（部署 HTTPS / GitHub Pages 后自动可用）。'
+            ? '局域网 HTTP 无法唤起手机实时镜头，请使用 HTTPS 地址打开。'
             : '未检测到可用镜头或权限未允许，可直接用下方样张体验 35 款实时滤镜，或导入相册原图。'
         );
       }
     },
     [stopCamera, triggerAfPulse]
   );
+
+  // Ensure live video keeps playing smoothly (fixes iOS Safari stalling after modals/backgrounding)
+  const ensureCameraAlive = useCallback(() => {
+    if (modeRef.current !== 'camera') return;
+    const stream = streamRef.current;
+    const video = videoRef.current;
+    const tracks = stream?.getVideoTracks() ?? [];
+    const hasLiveTrack = tracks.length > 0 && tracks.every((t) => t.readyState === 'live');
+    if (!stream || !hasLiveTrack) {
+      startCamera(facingRef.current);
+      return;
+    }
+    if (video && video.paused) {
+      video.play().catch(() => {
+        startCamera(facingRef.current);
+      });
+    }
+  }, [startCamera]);
 
   useEffect(() => {
     if (mode === 'camera') {
@@ -387,17 +505,37 @@ export default function App() {
     };
   }, [mode, facingMode, startCamera, stopCamera]);
 
-  const applyCameraZoom = useCallback(async (val: number) => {
-    const track = streamRef.current?.getVideoTracks()[0];
-    if (!track || !zoomSupport) return;
-    const clamped = Math.max(zoomSupport.min, Math.min(zoomSupport.max, val));
-    try {
-      await track.applyConstraints({ advanced: [{ zoom: clamped } as MediaTrackConstraintSet] });
-      setZoomSupport((prev) => (prev ? { ...prev, cur: clamped } : null));
-    } catch {
-      // ignore unsupported zoom steps
-    }
-  }, [zoomSupport]);
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        ensureCameraAlive();
+      }
+    };
+    const onPageShow = () => ensureCameraAlive();
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('focus', onPageShow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('focus', onPageShow);
+    };
+  }, [ensureCameraAlive]);
+
+  const applyCameraZoom = useCallback(
+    async (val: number) => {
+      const track = streamRef.current?.getVideoTracks()[0];
+      if (!track || !zoomSupport) return;
+      const clamped = Math.max(zoomSupport.min, Math.min(zoomSupport.max, val));
+      try {
+        await track.applyConstraints({ advanced: [{ zoom: clamped } as MediaTrackConstraintSet] });
+        setZoomSupport((prev) => (prev ? { ...prev, cur: clamped } : null));
+      } catch {
+        // ignore unsupported zoom
+      }
+    },
+    [zoomSupport]
+  );
 
   // 5. Track Canvas Displayed Rect for Exact Date Stamp & Split Overlay
   const syncCanvasBox = useCallback(() => {
@@ -432,7 +570,10 @@ export default function App() {
 
     const renderOnce = (nowMs: number) => {
       const engine = engineRef.current;
-      if (!engine) return;
+      if (!engine || engine.gl.isContextLost()) {
+        if (mode === 'camera') rafId = requestAnimationFrame(renderOnce);
+        return;
+      }
 
       const splitVal = splitEnabled ? splitPos : 1.0;
       const tSec = nowMs / 1000;
@@ -511,7 +652,6 @@ export default function App() {
     [muted, patchRecipe, luts, showSwipeHud]
   );
 
-  // Filtered list for bottom horizontal strip
   const visibleStripLuts = useMemo(() => {
     return luts
       .map((lut, idx) => ({ lut, num: idx + 1 }))
@@ -528,7 +668,6 @@ export default function App() {
     [luts, recipe.lutId, selectLut]
   );
 
-  // Load Demo Sample Scene
   const loadSamplePhoto = useCallback(
     async (sampleId: string) => {
       const target = SAMPLES.find((s) => s.id === sampleId) ?? SAMPLES[0];
@@ -548,7 +687,6 @@ export default function App() {
     [showToast, triggerAfPulse]
   );
 
-  // Import Original Photo (Album or Native Full-Res Camera)
   const handlePhotoFile = useCallback(
     async (file: File) => {
       try {
@@ -566,7 +704,6 @@ export default function App() {
     [showToast, triggerAfPulse]
   );
 
-  // Import Custom .cube / .YF4 LUT
   const handleCustomLutFile = useCallback(
     async (file: File) => {
       try {
@@ -586,180 +723,298 @@ export default function App() {
     [patchRecipe, showToast]
   );
 
-  // Share to iOS/Android Photos via Web Share API
-  const handleShareShot = useCallback(
-    async (shot: FilmRollShot) => {
-      try {
-        const file = new File([shot.blob], shot.name, { type: shot.blob.type });
-        if (navigator.canShare?.({ files: [file] })) {
-          await navigator.share({ files: [file], title: shot.name });
-          return;
-        }
-        triggerBlobDownload(shot.outputUrl, shot.name);
-      } catch {
-        // user cancelled share sheet
+  // Explicit Save / Share ONLY when user triggers it inside the Film Roll Gallery!
+  const handleShareShot = useCallback(async (shot: FilmRollShot) => {
+    try {
+      const file = new File([shot.blob], shot.name, { type: shot.blob.type });
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title: shot.name });
+        return;
       }
-    },
-    []
-  );
+      triggerBlobDownload(shot.outputUrl, shot.name);
+    } catch {
+      // user cancelled share sheet
+    }
+  }, []);
 
-  // Shutter Press: WYSIWYG Live Capture OR 1:1 Full-Res Save!
+  const handleShareAllShots = useCallback(async () => {
+    if (filmRoll.length === 0) return;
+    try {
+      const files = filmRoll.map((s) => new File([s.blob], s.name, { type: s.blob.type }));
+      if (navigator.canShare?.({ files })) {
+        await navigator.share({ files, title: `junecam (${files.length})` });
+        return;
+      }
+      // Desktop fallback: download sequentially
+      filmRoll.forEach((s, idx) => {
+        window.setTimeout(() => triggerBlobDownload(s.outputUrl, s.name), idx * 180);
+      });
+      showToast(`开始下载全部 ${filmRoll.length} 张原图`);
+    } catch {
+      // user cancelled
+    }
+  }, [filmRoll, showToast]);
+
+  // Background Serial Develop & IndexedDB Persistence Queue (never blocks continuous shooting!)
+  const processDevelopQueue = useCallback(async () => {
+    if (processingQueueRef.current) return;
+    processingQueueRef.current = true;
+
+    try {
+      while (jobQueueRef.current.length > 0) {
+        const job = jobQueueRef.current.shift()!;
+        const engine = engineRef.current;
+        if (!engine) {
+          setPendingCount((c) => Math.max(0, c - 1));
+          continue;
+        }
+
+        try {
+          let decoded = job.sourcePhoto;
+          let shouldRevokeDecoded = false;
+          if (!decoded) {
+            decoded = await decodePhotoFromBlob(job.rawBlob, job.sourceName, `src-${job.id}`, false);
+            shouldRevokeDecoded = true;
+          }
+
+          const result = await engine.exportFullResolution({
+            sourcePhoto: decoded,
+            recipe: job.recipe,
+            lut: job.lutData,
+            format: job.format,
+          });
+
+          const outUrl = URL.createObjectURL(result.blob);
+
+          // Build compact JPEG thumbnail Blob for instant persistent gallery loading
+          const thumbBlob = await new Promise<Blob>((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => {
+              const tw = 260;
+              const th = Math.max(140, Math.round((img.height / img.width) * tw));
+              const tc = document.createElement('canvas');
+              tc.width = tw;
+              tc.height = th;
+              tc.getContext('2d')!.drawImage(img, 0, 0, tw, th);
+              tc.toBlob(
+                (b) => (b ? resolve(b) : reject(new Error('thumb failed'))),
+                'image/jpeg',
+                0.82
+              );
+            };
+            img.onerror = () => reject(new Error('thumb decode failed'));
+            img.src = outUrl;
+          });
+
+          const ext = job.format === 'png-lossless' ? 'png' : 'jpg';
+          const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+          const filename = `junecam_${stamp}_${job.lutCode}.${ext}`;
+
+          const record: StoredShotRecord = {
+            id: job.id,
+            createdAt: Date.now(),
+            name: filename,
+            sourceName: decoded.name,
+            sourceWidth: decoded.naturalWidth,
+            sourceHeight: decoded.naturalHeight,
+            sourceMime: decoded.mimeType,
+            sourceBlob: job.rawBlob,
+            outputWidth: result.width,
+            outputHeight: result.height,
+            exportFormat: job.format,
+            outputBytes: result.blob.size,
+            outputBlob: result.blob,
+            thumbBlob,
+            recipe: job.recipe,
+            exifDateIso: decoded.exif.dateTimeOriginal?.toISOString() ?? null,
+            cameraModel: decoded.exif.cameraModel,
+          };
+
+          // Persist to IndexedDB so shots survive refresh / background / closing browser!
+          saveShotToDb(record).catch((err) => console.warn('IndexedDB save failed:', err));
+
+          const shot: FilmRollShot = {
+            id: record.id,
+            createdAt: record.createdAt,
+            name: filename,
+            thumbUrl: URL.createObjectURL(thumbBlob),
+            sourcePhoto: shouldRevokeDecoded ? undefined : decoded,
+            sourceBlob: job.rawBlob,
+            sourceName: decoded.name,
+            sourceWidth: decoded.naturalWidth,
+            sourceHeight: decoded.naturalHeight,
+            sourceMime: decoded.mimeType,
+            recipe: job.recipe,
+            outputWidth: result.width,
+            outputHeight: result.height,
+            exportFormat: job.format,
+            outputBytes: result.blob.size,
+            outputUrl: outUrl,
+            blob: result.blob,
+          };
+
+          if (shouldRevokeDecoded) {
+            URL.revokeObjectURL(decoded.objectUrl);
+          }
+
+          setFilmRoll((prev) => [shot, ...prev]);
+          showToast(`已存入左下角图库 · ${result.width}×${result.height}`);
+        } catch (err) {
+          console.error(err);
+          showToast(err instanceof Error ? err.message : '保存成片失败', false);
+        } finally {
+          setPendingCount((c) => Math.max(0, c - 1));
+          // Make sure live camera stays actively playing after GPU export
+          ensureCameraAlive();
+        }
+      }
+    } finally {
+      processingQueueRef.current = false;
+    }
+  }, [showToast, ensureCameraAlive]);
+
+  // Non-Blocking Shutter Press: Instant Capture -> Save Silently to Bottom-Left Persistent Gallery!
   const handleShutterPress = useCallback(async () => {
-    if (developing) return;
     const engine = engineRef.current;
     if (!engine) return;
 
     if (mode === 'camera' && cameraState !== 'active') {
-      // Logical fallback: if live stream isn't active, launch native camera!
       nativeCamInputRef.current?.click();
       return;
     }
 
+    // Immediate tactile shutter click + curtain blink (never blocks rapid shooting!)
     playShutterSound(muted);
     setShutterFlash(true);
-    window.setTimeout(() => setShutterFlash(false), 110);
+    window.setTimeout(() => setShutterFlash(false), 95);
 
-    setDeveloping(true);
+    const recipeSnap: FilmRecipe = { ...recipe };
+    const lutDataSnap = activeLutData;
+    const lutCodeSnap = activeLutEntry ? activeLutEntry.code : 'ORIG';
+    const formatSnap = exportFormat;
+    const jobId = `shot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
     try {
-      let targetPhoto: SourcePhoto | null = sourcePhoto;
+      let rawBlob: Blob | null = null;
+      let existingPhoto: SourcePhoto | undefined;
+      let sourceName = `junecam_${Date.now()}.jpg`;
 
       if (mode === 'camera') {
-        const stream = streamRef.current;
         const video = videoRef.current;
+        const stream = streamRef.current;
         const track = stream?.getVideoTracks()[0];
 
-        let capturedBlob: Blob | null = null;
+        // Fast, zero-stall capture:
+        // On Android Chrome rear camera with ImageCapture, use takePhoto() if available AND keep video playing;
+        // On iOS Safari & front camera, snapshot full native videoWidth x videoHeight immediately (~8ms)!
         const ImgCap = (
           window as unknown as {
             ImageCapture?: new (t: MediaStreamTrack) => { takePhoto: () => Promise<Blob> };
           }
         ).ImageCapture;
 
-        // Prefer full hardware sensor still capture when rear camera + ImageCapture supported
         if (track && ImgCap && facingMode === 'environment') {
           try {
             const ic = new ImgCap(track);
             const rawShot = await ic.takePhoto();
-            // Ensure full-res sensor still matches the exact viewfinder framing aspect ratio (WYSIWYG!)
-            if (video && video.videoWidth > 0 && video.videoHeight > 0 && recipe.aspectRatio === 'original') {
+            if (video && video.videoWidth > 0 && video.videoHeight > 0 && recipeSnap.aspectRatio === 'original') {
               const vfAspect = video.videoWidth / video.videoHeight;
-              const decoded = await decodePhotoFromBlob(rawShot, 'probe.jpg', 'probe', false);
-              const shotAspect = decoded.naturalWidth / decoded.naturalHeight;
+              const probe = await decodePhotoFromBlob(rawShot, 'probe.jpg', 'probe', false);
+              const shotAspect = probe.naturalWidth / probe.naturalHeight;
               if (Math.abs(shotAspect - vfAspect) > 0.04) {
-                let cw = decoded.naturalWidth;
-                let ch = decoded.naturalHeight;
-                if (vfAspect > shotAspect) {
-                  ch = Math.round(cw / vfAspect);
-                } else {
-                  cw = Math.round(ch * vfAspect);
-                }
-                const cx = Math.floor((decoded.naturalWidth - cw) / 2);
-                const cy = Math.floor((decoded.naturalHeight - ch) / 2);
-                const matchCanvas = document.createElement('canvas');
-                matchCanvas.width = cw;
-                matchCanvas.height = ch;
-                matchCanvas.getContext('2d')!.drawImage(decoded.image, cx, cy, cw, ch, 0, 0, cw, ch);
-                URL.revokeObjectURL(decoded.objectUrl);
-                capturedBlob = await new Promise<Blob | null>((r) =>
-                  matchCanvas.toBlob((b) => r(b), 'image/jpeg', 0.99)
-                );
+                let cw = probe.naturalWidth;
+                let ch = probe.naturalHeight;
+                if (vfAspect > shotAspect) ch = Math.round(cw / vfAspect);
+                else cw = Math.round(ch * vfAspect);
+                const cx = Math.floor((probe.naturalWidth - cw) / 2);
+                const cy = Math.floor((probe.naturalHeight - ch) / 2);
+                const mc = document.createElement('canvas');
+                mc.width = cw;
+                mc.height = ch;
+                mc.getContext('2d')!.drawImage(probe.image, cx, cy, cw, ch, 0, 0, cw, ch);
+                URL.revokeObjectURL(probe.objectUrl);
+                rawBlob = await new Promise<Blob | null>((r) => mc.toBlob((b) => r(b), 'image/jpeg', 0.99));
               } else {
-                URL.revokeObjectURL(decoded.objectUrl);
-                capturedBlob = rawShot;
+                URL.revokeObjectURL(probe.objectUrl);
+                rawBlob = rawShot;
               }
             } else {
-              capturedBlob = rawShot;
+              rawBlob = rawShot;
             }
+            // Ensure video did not pause after hardware takePhoto
+            if (video?.paused) video.play().catch(() => {});
           } catch {
-            capturedBlob = null;
+            rawBlob = null;
           }
         }
 
-        if (!capturedBlob && video && video.videoWidth > 0) {
-          const snapCanvas = document.createElement('canvas');
+        if (!rawBlob && video && video.videoWidth > 0) {
+          let snapCanvas = snapCanvasRef.current;
+          if (!snapCanvas) {
+            snapCanvas = document.createElement('canvas');
+            snapCanvasRef.current = snapCanvas;
+          }
           snapCanvas.width = video.videoWidth;
           snapCanvas.height = video.videoHeight;
           const sctx = snapCanvas.getContext('2d')!;
+          sctx.save();
           if (facingMode === 'user') {
-            // Bake front-camera mirror into base frame so saved photo matches WYSIWYG preview & date reads forward!
             sctx.translate(snapCanvas.width, 0);
             sctx.scale(-1, 1);
           }
           sctx.drawImage(video, 0, 0);
-          capturedBlob = await new Promise<Blob | null>((r) =>
-            snapCanvas.toBlob((b) => r(b), 'image/jpeg', 0.99)
-          );
+          sctx.restore();
+          rawBlob = await new Promise<Blob | null>((r) => snapCanvas!.toBlob((b) => r(b), 'image/jpeg', 0.99));
         }
 
-        if (!capturedBlob) {
-          throw new Error('镜头尚未就绪，请稍候重试');
+        if (!rawBlob) {
+          showToast('镜头尚未就绪，请稍候重试', false);
+          return;
         }
-        targetPhoto = await decodePhotoFromBlob(
-          capturedBlob,
-          `junesong685_${Date.now()}.jpg`,
-          `cam-${Date.now()}`,
-          false
-        );
+      } else {
+        if (!sourcePhoto) {
+          showToast('请先载入照片', false);
+          return;
+        }
+        existingPhoto = sourcePhoto;
+        sourceName = sourcePhoto.name;
+        if (sourcePhoto.rawBlob) {
+          rawBlob = sourcePhoto.rawBlob;
+        } else {
+          const res = await fetch(sourcePhoto.objectUrl);
+          rawBlob = await res.blob();
+        }
       }
 
-      if (!targetPhoto) {
-        throw new Error('请先开启摄像头或导入原图');
-      }
-
-      const result = await engine.exportFullResolution({
-        sourcePhoto: targetPhoto,
-        recipe,
-        lut: activeLutData,
-        format: exportFormat,
+      jobQueueRef.current.push({
+        id: jobId,
+        rawBlob,
+        sourcePhoto: existingPhoto,
+        sourceName,
+        recipe: recipeSnap,
+        lutData: lutDataSnap,
+        lutCode: lutCodeSnap,
+        format: formatSnap,
       });
-
-      const outUrl = URL.createObjectURL(result.blob);
-      const thumbUrl = await new Promise<string>((resolve) => {
-        const img = new Image();
-        img.onload = () => {
-          const tw = 220;
-          const th = Math.max(120, Math.round((img.height / img.width) * tw));
-          const tc = document.createElement('canvas');
-          tc.width = tw;
-          tc.height = th;
-          tc.getContext('2d')!.drawImage(img, 0, 0, tw, th);
-          resolve(tc.toDataURL('image/jpeg', 0.84));
-        };
-        img.src = outUrl;
-      });
-
-      const lutSlug = activeLutEntry ? activeLutEntry.code : 'ORIG';
-      const ext = exportFormat === 'png-lossless' ? 'png' : 'jpg';
-      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-      const filename = `junesong685_${stamp}_${lutSlug}.${ext}`;
-
-      const shot: FilmRollShot = {
-        id: `shot-${Date.now()}`,
-        createdAt: Date.now(),
-        name: filename,
-        thumbUrl,
-        sourcePhoto: targetPhoto,
-        recipe: { ...recipe },
-        outputWidth: result.width,
-        outputHeight: result.height,
-        exportFormat,
-        outputBytes: result.blob.size,
-        outputUrl: outUrl,
-        blob: result.blob,
-      };
-
-      setFilmRoll((prev) => [shot, ...prev]);
-      triggerBlobDownload(outUrl, filename);
-
-      const mb = (result.blob.size / (1024 * 1024)).toFixed(2);
-      showToast(`已原画质保存 ${result.width}×${result.height} · ${mb} MB`);
+      setPendingCount((c) => c + 1);
+      processDevelopQueue();
     } catch (err) {
       console.error(err);
-      showToast(err instanceof Error ? err.message : '拍摄导出失败', false);
-    } finally {
-      setDeveloping(false);
+      showToast(err instanceof Error ? err.message : '拍摄失败', false);
     }
-  }, [developing, mode, cameraState, facingMode, sourcePhoto, recipe, activeLutData, activeLutEntry, exportFormat, muted, showToast]);
+  }, [
+    mode,
+    cameraState,
+    facingMode,
+    sourcePhoto,
+    recipe,
+    activeLutData,
+    activeLutEntry,
+    exportFormat,
+    muted,
+    showToast,
+    processDevelopQueue,
+  ]);
 
   // Desktop keyboard shortcuts
   useEffect(() => {
@@ -785,7 +1040,6 @@ export default function App() {
     };
   }, [stepFilter]);
 
-  // Telemetry readout
   const pixelTelemetry = useMemo(() => {
     if (mode === 'camera') {
       if (cameraState === 'active' && cameraRes) {
@@ -804,7 +1058,6 @@ export default function App() {
     return { label: `1:1 原像素 · ${d.outW}×${d.outH}`, isLive: false };
   }, [mode, cameraState, cameraRes, sourcePhoto, recipe.aspectRatio, recipe.aspectFraming]);
 
-  // Live WYSIWYG Date Stamp Overlay
   const dateStampPreview = useMemo(() => {
     if (recipe.dateFormat === 'off' || !canvasBox) return null;
     const stampDate = mode === 'photo' && sourcePhoto?.exif.dateTimeOriginal ? sourcePhoto.exif.dateTimeOriginal : new Date();
@@ -849,7 +1102,6 @@ export default function App() {
         }
       }}
     >
-      {/* Hidden native pickers */}
       <input
         ref={fileInputRef}
         type="file"
@@ -938,7 +1190,6 @@ export default function App() {
             </button>
           </div>
 
-          {/* Compact Liquid Glass Settings Popover */}
           {settingsOpen && (
             <div className="settings-popover" role="menu">
               <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', padding: '0 4px' }}>
@@ -947,9 +1198,7 @@ export default function App() {
               <button
                 type="button"
                 className="setting-row"
-                onClick={() =>
-                  setExportFormat((f) => (f === 'jpeg98' ? 'png-lossless' : 'jpeg98'))
-                }
+                onClick={() => setExportFormat((f) => (f === 'jpeg98' ? 'png-lossless' : 'jpeg98'))}
               >
                 <span>保存格式</span>
                 <span className="setting-state on">
@@ -986,11 +1235,7 @@ export default function App() {
                   {recipe.zebra ? 'ON' : 'OFF'}
                 </span>
               </button>
-              <button
-                type="button"
-                className="setting-row"
-                onClick={() => setMuted((m) => !m)}
-              >
+              <button type="button" className="setting-row" onClick={() => setMuted((m) => !m)}>
                 <span>快门与拨盘音效</span>
                 <span className={`setting-state ${!muted ? 'on' : ''}`}>
                   {muted ? '静音' : '开启'}
@@ -1029,7 +1274,12 @@ export default function App() {
             if (settingsOpen) setSettingsOpen(false);
             if (splitDragRef.current) return;
             const target = e.target as HTMLElement;
-            if (target.closest('button') || target.closest('input') || target.closest('.split-line') || target.closest('.camera-fallback')) {
+            if (
+              target.closest('button') ||
+              target.closest('input') ||
+              target.closest('.split-line') ||
+              target.closest('.camera-fallback')
+            ) {
               return;
             }
             pointerStartRef.current = { x: e.clientX, y: e.clientY, moved: false };
@@ -1074,13 +1324,13 @@ export default function App() {
             const dx = e.clientX - start.x;
             const dy = e.clientY - start.y;
             if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-              // Swipe left -> next filter, swipe right -> prev filter!
               stepFilter(dx < 0 ? 1 : -1);
             } else if (!start.moved && stageRef.current) {
               const rect = stageRef.current.getBoundingClientRect();
               const xPct = ((e.clientX - rect.left) / rect.width) * 100;
               const yPct = ((e.clientY - rect.top) / rect.height) * 100;
               triggerAfPulse(xPct, yPct);
+              ensureCameraAlive();
             }
           }}
           onPointerCancel={() => {
@@ -1090,7 +1340,6 @@ export default function App() {
             setHoldingOriginal(false);
           }}
         >
-          {/* Top Viewfinder HUD */}
           <div className="vf-top-hud">
             <div className="pixel-pill glass-pill mono">
               <span className={`pixel-dot ${pixelTelemetry.isLive ? 'live' : ''}`} />
@@ -1115,12 +1364,10 @@ export default function App() {
 
           {recipe.showHistogram && <HistogramOverlay data={histData} />}
 
-          {/* Live WebGL2 Canvas */}
           <div className="viewfinder-canvas-wrap">
             <canvas ref={canvasRef} className="viewfinder-canvas" />
           </div>
 
-          {/* Canvas-Aligned Grid, Live Quartz Date Stamp & A/B Split Divider */}
           {canvasBox && (mode === 'photo' || cameraState === 'active') && (
             <div
               style={{
@@ -1173,21 +1420,14 @@ export default function App() {
             </div>
           )}
 
-          {/* Green AF Lock Pulse */}
           <div
             className={`af-box ${afPulse.visible ? 'locked' : ''}`}
             style={{ left: `${afPulse.x}%`, top: `${afPulse.y}%` }}
           />
 
-          {/* Swipe / Hold HUD */}
-          {holdingOriginal && (
-            <div className="swipe-hud glass-pill">原图（松手恢复滤镜）</div>
-          )}
-          {!holdingOriginal && swipeHud && (
-            <div className="swipe-hud glass-pill">{swipeHud}</div>
-          )}
+          {holdingOriginal && <div className="swipe-hud glass-pill">原图（松手恢复滤镜）</div>}
+          {!holdingOriginal && swipeHud && <div className="swipe-hud glass-pill">{swipeHud}</div>}
 
-          {/* Camera Fallback Overlay (Only shown when in camera mode & stream isn't active) */}
           {mode === 'camera' && cameraState !== 'active' && (
             <div className="camera-fallback">
               <div className="fallback-card glass-pill">
@@ -1228,7 +1468,6 @@ export default function App() {
 
           <div className={`shutter-flash ${shutterFlash ? 'firing' : ''}`} />
 
-          {/* Bottom Viewfinder Floating Pill: Current Filter + Optional Hardware Zoom */}
           {(mode === 'photo' || cameraState === 'active') && (
             <div className="vf-bottom-hud">
               <button
@@ -1272,7 +1511,6 @@ export default function App() {
 
         {/* ===== Clean 2-Layer Camera Control Deck ===== */}
         <section className="control-deck">
-          {/* 4 Intuitive Tabs */}
           <div className="deck-tabs" role="tablist">
             <button
               type="button"
@@ -1316,7 +1554,6 @@ export default function App() {
             </button>
           </div>
 
-          {/* Single Compact Inline Panel (Never blocks the live viewfinder!) */}
           <div className="deck-panel">
             {deckTab === 'filter' && (
               <>
@@ -1555,10 +1792,11 @@ export default function App() {
               <button
                 type="button"
                 className="roll-btn"
-                title="已拍成片（支持无损换滤镜重洗）"
+                title="已拍图库（持久化缓存，点进可回看、存相册、换滤镜）"
                 onClick={() => setRollOpen(true)}
               >
                 {filmRoll[0] ? <img src={filmRoll[0].thumbUrl} alt="最近成片" /> : <Film size={20} />}
+                {pendingCount > 0 && <span className="roll-pending-ring" />}
                 {filmRoll.length > 0 && <span className="roll-badge">{filmRoll.length}</span>}
               </button>
             </div>
@@ -1566,16 +1804,11 @@ export default function App() {
             <button
               type="button"
               className={`shutter-btn ${mode === 'photo' ? 'edit-mode' : ''}`}
-              disabled={developing}
-              aria-label={mode === 'camera' ? '按下快门拍摄' : '1:1 原画质保存'}
+              aria-label={mode === 'camera' ? '按下快门连续拍摄存入左下角图库' : '1:1 存入左下角图库'}
               onClick={handleShutterPress}
             >
               <div className="shutter-core">
-                {developing ? (
-                  <Loader2 size={22} style={{ animation: 'spin 0.9s linear infinite' }} />
-                ) : mode === 'photo' ? (
-                  <Download size={22} />
-                ) : null}
+                {mode === 'photo' ? <Check size={24} strokeWidth={2.6} /> : null}
               </div>
             </button>
 
@@ -1622,24 +1855,58 @@ export default function App() {
           onClose={() => setLibOpen(false)}
         />
 
-        {/* Non-Destructive Film Roll Gallery */}
+        {/* Persistent Film Roll Gallery + Full-Screen Lightbox */}
         <FilmRollSheet
           open={rollOpen}
           shots={filmRoll}
+          pendingCount={pendingCount}
           luts={luts}
-          onReDevelop={(shot) => {
-            setSourcePhoto(shot.sourcePhoto);
-            setRecipe({ ...shot.recipe });
-            setMode('photo');
-            showToast('已载入底片，可无损切换任意滤镜重新保存');
+          onReDevelop={async (shot) => {
+            try {
+              const photo =
+                shot.sourcePhoto ??
+                (await decodePhotoFromBlob(shot.sourceBlob, shot.sourceName, `redev-${shot.id}`, false));
+              setSourcePhoto(photo);
+              setRecipe({ ...shot.recipe });
+              setMode('photo');
+              showToast('已载入原始底片，可无损换滤镜重新保存');
+            } catch (err) {
+              console.error(err);
+              showToast('底片读取失败', false);
+            }
           }}
           onDownload={(shot) => {
             triggerBlobDownload(shot.outputUrl, shot.name);
             showToast(`正在下载 ${shot.name}`);
           }}
           onShare={handleShareShot}
-          onDelete={(id) => setFilmRoll((prev) => prev.filter((s) => s.id !== id))}
-          onClose={() => setRollOpen(false)}
+          onShareAll={handleShareAllShots}
+          onDelete={(id) => {
+            setFilmRoll((prev) => {
+              const target = prev.find((s) => s.id === id);
+              if (target) {
+                URL.revokeObjectURL(target.thumbUrl);
+                URL.revokeObjectURL(target.outputUrl);
+              }
+              return prev.filter((s) => s.id !== id);
+            });
+            deleteShotFromDb(id);
+          }}
+          onClearAll={() => {
+            setFilmRoll((prev) => {
+              prev.forEach((s) => {
+                URL.revokeObjectURL(s.thumbUrl);
+                URL.revokeObjectURL(s.outputUrl);
+              });
+              return [];
+            });
+            clearAllShotsFromDb();
+            showToast('已清空本地缓存图库');
+          }}
+          onClose={() => {
+            setRollOpen(false);
+            ensureCameraAlive();
+          }}
         />
 
         {toast && (
