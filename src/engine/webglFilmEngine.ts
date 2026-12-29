@@ -3,12 +3,15 @@ import {
   ExportFormat,
   FilmRecipe,
   GrainMode,
+  HalationMode,
   LoadedLut3D,
   SkinSoftenMode,
   SoftFocusMode,
   SourcePhoto,
+  VignetteMode,
 } from '../types/film';
 import { drawDateStampOnCanvas } from './dateStamp';
+import { applyFilmBorderCanvas } from './filmBorder';
 import { injectJpegExif } from './exifUtils';
 
 const VERT_SRC = `#version 300 es
@@ -89,6 +92,7 @@ out vec4 outColor;
 
 uniform sampler2D uImage;
 uniform sampler2D uBloom;
+uniform sampler2D uHalation;
 uniform sampler3D uLut;
 
 uniform int uHasLut;
@@ -102,6 +106,8 @@ uniform vec2 uTexelSize;     // 1/srcTileW, 1/srcTileH
 
 uniform float uBloomAmount;  // 0..1
 uniform float uBloomWhite;   // 0 = Black Mist, 1 = White Mist
+uniform float uHalationAmount; // 0..1 physical red-orange film halation
+uniform float uVignetteAmount; // 0..1 optical lens vignette
 
 uniform float uGrainAmount;  // 0..1
 uniform float uGrainScale;   // grain pitch factor (fine vs coarse)
@@ -233,6 +239,18 @@ void main() {
       c = clamp(c, 0.0, 1.0);
     }
 
+    // 2b. Physical Red-Orange Film Halation (anti-halation base scatter, CineStill 800T physics)
+    if (uHalationAmount > 0.001) {
+      vec3 hGlow = texture(uHalation, bloomUv).rgb;
+      float hEnergy = max(hGlow.r, max(hGlow.g, hGlow.b));
+      float coreLuma = dot(c, vec3(0.299, 0.587, 0.114));
+      // Keep intensely bright lamp centers pure white/yellow while blooming cinnabar red-orange along contrast edges!
+      float edgeMask = 1.0 - smoothstep(0.84, 0.99, coreLuma) * 0.65;
+      vec3 redHalation = vec3(1.0, 0.23, 0.045) * hEnergy * uHalationAmount * edgeMask * 1.18;
+      // Screen-like additive blend so dark edges around lights glow richly without clipping harshly
+      c = clamp(1.0 - (1.0 - c) * (1.0 - clamp(redHalation, 0.0, 0.9)), 0.0, 1.0);
+    }
+
     // 3. Exposure EV + 4-Way White Balance Shift (A-B / G-M)
     if (abs(uExposureEV) > 0.001 || abs(uWbShift.x) > 0.001 || abs(uWbShift.y) > 0.001) {
       // Work in soft approximate linear light for realistic photographic EV shift
@@ -278,6 +296,14 @@ void main() {
       float response = smoothstep(0.02, 0.22, luma) * (1.0 - smoothstep(0.75, 0.99, luma));
       float amp = uGrainAmount * (0.28 + 0.72 * response);
       c = clamp(c + grainRGB * amp, 0.0, 1.0);
+    }
+
+    // 5b. Natural Optical Lens Vignette (cosine-fourth smooth radial falloff)
+    if (uVignetteAmount > 0.001) {
+      vec2 centered = (fullUv - vec2(0.5)) * vec2(1.05, 1.0);
+      float dist2 = dot(centered, centered);
+      float falloff = smoothstep(0.16, 0.68, dist2);
+      c *= mix(1.0, 1.0 - uVignetteAmount * 0.58, falloff);
     }
   }
 
@@ -446,6 +472,37 @@ function skinSoftenParam(mode: SkinSoftenMode): number {
   }
 }
 
+function halationParams(mode: HalationMode): {
+  amount: number;
+  threshold: number;
+  softKnee: number;
+  blurRadius: number;
+} {
+  switch (mode) {
+    case 'low':
+      return { amount: 0.42, threshold: 0.84, softKnee: 0.11, blurRadius: 1.75 };
+    case 'mid':
+      return { amount: 0.72, threshold: 0.77, softKnee: 0.13, blurRadius: 2.4 };
+    case 'strong':
+      return { amount: 1.05, threshold: 0.70, softKnee: 0.15, blurRadius: 3.1 };
+    default:
+      return { amount: 0, threshold: 0.85, softKnee: 0.1, blurRadius: 1.8 };
+  }
+}
+
+function vignetteParam(mode: VignetteMode): number {
+  switch (mode) {
+    case 'low':
+      return 0.36;
+    case 'mid':
+      return 0.66;
+    case 'strong':
+      return 0.96;
+    default:
+      return 0;
+  }
+}
+
 function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
   const sh = gl.createShader(type);
   if (!sh) throw new Error('Failed to create shader');
@@ -501,6 +558,8 @@ export class WebGLFilmEngine {
 
   private bloomA: BloomFBO | null = null;
   private bloomB: BloomFBO | null = null;
+  private halationA: BloomFBO | null = null;
+  private halationB: BloomFBO | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -591,6 +650,34 @@ export class WebGLFilmEngine {
 
     this.bloomA = make();
     this.bloomB = make();
+  }
+
+  private ensureHalationFBOs(w: number, h: number): void {
+    const gl = this.gl;
+    if (this.halationA && this.halationA.w === w && this.halationA.h === h) return;
+
+    const destroyFbo = (b: BloomFBO | null) => {
+      if (!b) return;
+      gl.deleteFramebuffer(b.fbo);
+      gl.deleteTexture(b.tex);
+    };
+    destroyFbo(this.halationA);
+    destroyFbo(this.halationB);
+
+    const make = (): BloomFBO => {
+      const tex = this.create2DTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      const fbo = gl.createFramebuffer();
+      if (!fbo) throw new Error('Failed to create halation FBO');
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return { fbo, tex, w, h };
+    };
+
+    this.halationA = make();
+    this.halationB = make();
   }
 
   /**
@@ -702,6 +789,63 @@ export class WebGLFilmEngine {
     return A.tex;
   }
 
+  private runHalationPipeline(
+    sourceTex: WebGLTexture,
+    srcW: number,
+    srcH: number,
+    halMode: HalationMode
+  ): WebGLTexture {
+    const hp = halationParams(halMode);
+    if (hp.amount <= 0.001) {
+      return sourceTex;
+    }
+
+    const gl = this.gl;
+    const shortSide = Math.min(srcW, srcH);
+    const scale = Math.min(1, 360 / Math.max(1, shortSide));
+    const hw = Math.max(32, Math.round(srcW * scale));
+    const hh = Math.max(32, Math.round(srcH * scale));
+    this.ensureHalationFBOs(hw, hh);
+    const A = this.halationA!;
+    const B = this.halationB!;
+
+    gl.bindVertexArray(this.vao);
+    gl.viewport(0, 0, hw, hh);
+
+    // 1. Sharp bright-edge extraction -> halationA
+    gl.bindFramebuffer(gl.FRAMEBUFFER, A.fbo);
+    gl.useProgram(this.progExtract);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, sourceTex);
+    gl.uniform1i(gl.getUniformLocation(this.progExtract, 'uImage'), 0);
+    gl.uniform1f(gl.getUniformLocation(this.progExtract, 'uThreshold'), hp.threshold);
+    gl.uniform1f(gl.getUniformLocation(this.progExtract, 'uSoftKnee'), hp.softKnee);
+    gl.uniform1f(gl.getUniformLocation(this.progExtract, 'uIsWhiteMist'), 0.0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    // 2. Tight film-base scatter blur (inner sharp halo + outer soft red bleed)
+    gl.useProgram(this.progBlur);
+    const uTexLoc = gl.getUniformLocation(this.progBlur, 'uTex');
+    const uDirLoc = gl.getUniformLocation(this.progBlur, 'uDir');
+    gl.uniform1i(uTexLoc, 0);
+
+    const radii = [hp.blurRadius * 0.55, hp.blurRadius * 1.15];
+    for (const r of radii) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, B.fbo);
+      gl.bindTexture(gl.TEXTURE_2D, A.tex);
+      gl.uniform2f(uDirLoc, r / hw, 0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, A.fbo);
+      gl.bindTexture(gl.TEXTURE_2D, B.tex);
+      gl.uniform2f(uDirLoc, 0, r / hh);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return A.tex;
+  }
+
   /**
    * Render interactive preview frame into this.canvas.
    */
@@ -762,7 +906,10 @@ export class WebGLFilmEngine {
     }
 
     const bloomTex = this.runBloomPipeline(this.srcTex, texW, texH, recipe.softFocus);
+    const halationTex = this.runHalationPipeline(this.srcTex, texW, texH, recipe.halation);
     const sf = softFocusParams(recipe.softFocus);
+    const hp = halationParams(recipe.halation);
+    const vig = vignetteParam(recipe.vignette);
     const gr = grainParams(recipe.grain);
     const skin = skinSoftenParam(recipe.skinSoften);
 
@@ -793,6 +940,10 @@ export class WebGLFilmEngine {
     gl.bindTexture(gl.TEXTURE_3D, this.lutTex);
     gl.uniform1i(gl.getUniformLocation(this.progComposite, 'uLut'), 2);
 
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, halationTex);
+    gl.uniform1i(gl.getUniformLocation(this.progComposite, 'uHalation'), 3);
+
     gl.uniform1i(gl.getUniformLocation(this.progComposite, 'uHasLut'), recipe.lutId && lut ? 1 : 0);
     gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uLutSize'), this.currentLutSize);
     gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uLutStrength'), recipe.lutStrength);
@@ -804,6 +955,8 @@ export class WebGLFilmEngine {
 
     gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uBloomAmount'), sf.amount);
     gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uBloomWhite'), sf.isWhite);
+    gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uHalationAmount'), hp.amount);
+    gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uVignetteAmount'), vig);
 
     gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uGrainAmount'), gr.amount);
     gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uGrainScale'), gr.scale);
@@ -873,16 +1026,24 @@ export class WebGLFilmEngine {
     recipe: FilmRecipe;
     lut: LoadedLut3D | null;
     format: ExportFormat;
+    lutLabel?: string;
+    lutCode?: string;
   }): Promise<{ blob: Blob; width: number; height: number; durationMs: number; tiled: boolean }> {
     const t0 = performance.now();
-    const { sourcePhoto, recipe, lut, format } = options;
+    const {
+      sourcePhoto,
+      recipe,
+      lut,
+      format,
+      lutLabel = '原图直出',
+      lutCode = 'ORIG',
+    } = options;
     const srcW = sourcePhoto.naturalWidth;
     const srcH = sourcePhoto.naturalHeight;
     const dims = computeOutputDimensions(srcW, srcH, recipe.aspectRatio, recipe.aspectFraming);
     const { outW, outH, cropRect, activeRect } = dims;
 
     // Reuse a single persistent offscreen WebGL2 exporter context across shots!
-    // Creating & losing a brand-new WebGL2 context on every shutter press stalls mobile Safari GPUs.
     const exporter = getSharedOffscreenExporter();
     const tileCanvas = exporter.canvas;
     if (lut) exporter.uploadLut(lut);
@@ -890,16 +1051,18 @@ export class WebGLFilmEngine {
     const safeTileCap = Math.min(exporter.maxTextureSize, 2560);
     const needsTiling = srcW > safeTileCap || srcH > safeTileCap || outW > safeTileCap || outH > safeTileCap;
 
-    // 1. Pre-compute global optical Soft Focus bloom texture once across the full cropped image
-    //    so even multi-tile 48MP exports have 100% seamless continuous highlight halation!
+    // 1. Pre-compute global optical Soft Focus & Red Halation maps once across the full cropped image
     const sf = softFocusParams(recipe.softFocus);
+    const hp = halationParams(recipe.halation);
+    const vig = vignetteParam(recipe.vignette);
     const gr = grainParams(recipe.grain);
     const skin = skinSoftenParam(recipe.skinSoften);
     const targetAspect =
       recipe.aspectFraming === 'letterbox' ? (parseAspectNumber(recipe.aspectRatio) ?? 0) : 0;
 
     let globalBloomTex: WebGLTexture | null = null;
-    if (sf.amount > 0.001) {
+    let globalHalationTex: WebGLTexture | null = null;
+    if (sf.amount > 0.001 || hp.amount > 0.001) {
       const bScale = Math.min(1, 720 / Math.max(1, Math.min(cropRect.w, cropRect.h)));
       const gw = Math.max(64, Math.round(cropRect.w * bScale));
       const gh = Math.max(64, Math.round(cropRect.h * bScale));
@@ -909,7 +1072,12 @@ export class WebGLFilmEngine {
       const bctx = bloomSrcCanvas.getContext('2d')!;
       bctx.drawImage(sourcePhoto.image, cropRect.x, cropRect.y, cropRect.w, cropRect.h, 0, 0, gw, gh);
       exporter.uploadSource(bloomSrcCanvas);
-      globalBloomTex = exporter.runBloomPipeline(exporter.srcTex, gw, gh, recipe.softFocus);
+      if (sf.amount > 0.001) {
+        globalBloomTex = exporter.runBloomPipeline(exporter.srcTex, gw, gh, recipe.softFocus);
+      }
+      if (hp.amount > 0.001) {
+        globalHalationTex = exporter.runHalationPipeline(exporter.srcTex, gw, gh, recipe.halation);
+      }
     }
 
     // Output 2D composite canvas at STRICT 100% full output resolution (outW x outH)
@@ -923,7 +1091,6 @@ export class WebGLFilmEngine {
     const seed = 1.0;
 
     if (!needsTiling) {
-      // Fast single-pass 1:1 full-resolution GPU render!
       exporter.uploadSource(sourcePhoto.image);
       tileCanvas.width = outW;
       tileCanvas.height = outH;
@@ -936,6 +1103,7 @@ export class WebGLFilmEngine {
 
       exporter.drawCompositePass({
         bloomTex: globalBloomTex ?? exporter.srcTex,
+        halationTex: globalHalationTex ?? exporter.srcTex,
         outW,
         outH,
         fullW: outW,
@@ -949,6 +1117,8 @@ export class WebGLFilmEngine {
         recipe,
         hasLut: Boolean(recipe.lutId && lut),
         sf,
+        hp,
+        vig,
         gr,
         skin,
         targetAspect,
@@ -957,9 +1127,8 @@ export class WebGLFilmEngine {
       gl.finish();
       outCtx.drawImage(tileCanvas, 0, 0, outW, outH);
     } else {
-      // Seamless Tiled Full-Resolution WebGL2 Pipeline (handles 24MP / 48MP / 100MP with zero downscaling!)
       const tileSize = Math.min(safeTileCap - 64, 2048);
-      const pad = 16; // Extra pixel margin for bilateral skin soften so tile seams are mathematically zero
+      const pad = 16;
       const patchCanvas = document.createElement('canvas');
 
       for (let ty = 0; ty < outH; ty += tileSize) {
@@ -967,7 +1136,6 @@ export class WebGLFilmEngine {
         for (let tx = 0; tx < outW; tx += tileSize) {
           const tw = Math.min(tileSize, outW - tx);
 
-          // Source patch coordinates in original full-res image (with safe overlap padding)
           const sx0 = Math.max(0, cropRect.x + tx - pad);
           const sy0 = Math.max(0, cropRect.y + ty - pad);
           const sx1 = Math.min(srcW, cropRect.x + tx + tw + pad);
@@ -984,7 +1152,6 @@ export class WebGLFilmEngine {
           tileCanvas.width = tw;
           tileCanvas.height = th;
 
-          // Inner valid region inside padded patch (WebGL bottom-up UV)
           const innerLeft = cropRect.x + tx - sx0;
           const innerTop = cropRect.y + ty - sy0;
           const u0 = innerLeft / pw;
@@ -992,7 +1159,6 @@ export class WebGLFilmEngine {
           const v0 = 1.0 - (innerTop + th) / ph;
           const vh = th / ph;
 
-          // Tile position inside full output photo (WebGL bottom-up UV)
           const fullU0 = tx / outW;
           const fullUw = tw / outW;
           const fullV0 = 1.0 - (ty + th) / outH;
@@ -1000,6 +1166,7 @@ export class WebGLFilmEngine {
 
           exporter.drawCompositePass({
             bloomTex: globalBloomTex ?? exporter.srcTex,
+            halationTex: globalHalationTex ?? exporter.srcTex,
             outW: tw,
             outH: th,
             fullW: outW,
@@ -1013,6 +1180,8 @@ export class WebGLFilmEngine {
             recipe,
             hasLut: Boolean(recipe.lutId && lut),
             sf,
+            hp,
+            vig,
             gr,
             skin,
             targetAspect,
@@ -1025,10 +1194,22 @@ export class WebGLFilmEngine {
     }
 
     // 2. Composite authentic Quartz LED Date Stamp at exact full-res typography scale
+    const stampDate = sourcePhoto.exif.dateTimeOriginal ?? new Date();
     if (recipe.dateFormat !== 'off') {
-      const stampDate = sourcePhoto.exif.dateTimeOriginal ?? new Date();
       drawDateStampOnCanvas(outCtx, outW, outH, recipe.dateFormat, recipe.dateStyle, stampDate, activeRect);
     }
+
+    // 2b. Optional Lossless Outer Film Border (NEVER shrinks original photo pixels!)
+    const finalCanvas =
+      recipe.filmBorder && recipe.filmBorder !== 'none'
+        ? applyFilmBorderCanvas({
+            photoCanvas: outCanvas,
+            border: recipe.filmBorder,
+            lutLabel,
+            lutCode,
+            date: stampDate,
+          })
+        : outCanvas;
 
     // Keep shared offscreen exporter warm (do NOT loseContext between rapid mobile shutter shots!)
     tileCanvas.width = 1;
@@ -1039,7 +1220,7 @@ export class WebGLFilmEngine {
     const quality = format === 'png-lossless' ? undefined : 0.98;
 
     let blob = await new Promise<Blob>((resolve, reject) => {
-      outCanvas.toBlob(
+      finalCanvas.toBlob(
         (b) => (b ? resolve(b) : reject(new Error('图片编码失败，请尝试切换 JPEG 格式或释放设备内存'))),
         mime,
         quality
@@ -1052,8 +1233,8 @@ export class WebGLFilmEngine {
 
     return {
       blob,
-      width: outW,
-      height: outH,
+      width: finalCanvas.width,
+      height: finalCanvas.height,
       durationMs: Math.round(performance.now() - t0),
       tiled: needsTiling,
     };
@@ -1061,6 +1242,7 @@ export class WebGLFilmEngine {
 
   private drawCompositePass(params: {
     bloomTex: WebGLTexture;
+    halationTex: WebGLTexture;
     outW: number;
     outH: number;
     fullW: number;
@@ -1074,6 +1256,8 @@ export class WebGLFilmEngine {
     recipe: FilmRecipe;
     hasLut: boolean;
     sf: ReturnType<typeof softFocusParams>;
+    hp: ReturnType<typeof halationParams>;
+    vig: number;
     gr: ReturnType<typeof grainParams>;
     skin: number;
     targetAspect: number;
@@ -1097,6 +1281,10 @@ export class WebGLFilmEngine {
     gl.bindTexture(gl.TEXTURE_3D, this.lutTex);
     gl.uniform1i(gl.getUniformLocation(this.progComposite, 'uLut'), 2);
 
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, params.halationTex);
+    gl.uniform1i(gl.getUniformLocation(this.progComposite, 'uHalation'), 3);
+
     gl.uniform1i(gl.getUniformLocation(this.progComposite, 'uHasLut'), params.hasLut ? 1 : 0);
     gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uLutSize'), this.currentLutSize);
     gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uLutStrength'), params.recipe.lutStrength);
@@ -1108,6 +1296,8 @@ export class WebGLFilmEngine {
 
     gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uBloomAmount'), params.sf.amount);
     gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uBloomWhite'), params.sf.isWhite);
+    gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uHalationAmount'), params.hp.amount);
+    gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uVignetteAmount'), params.vig);
 
     gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uGrainAmount'), params.gr.amount);
     gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uGrainScale'), params.gr.scale);
@@ -1152,6 +1342,16 @@ export class WebGLFilmEngine {
       gl.deleteFramebuffer(this.bloomB.fbo);
       gl.deleteTexture(this.bloomB.tex);
       this.bloomB = null;
+    }
+    if (this.halationA) {
+      gl.deleteFramebuffer(this.halationA.fbo);
+      gl.deleteTexture(this.halationA.tex);
+      this.halationA = null;
+    }
+    if (this.halationB) {
+      gl.deleteFramebuffer(this.halationB.fbo);
+      gl.deleteTexture(this.halationB.tex);
+      this.halationB = null;
     }
     gl.deleteTexture(this.srcTex);
     gl.deleteTexture(this.lutTex);

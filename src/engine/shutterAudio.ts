@@ -95,3 +95,26 @@ export function playDialTick(muted: boolean): void {
   osc.start(now);
   osc.stop(now + 0.016);
 }
+
+/**
+ * Crisp self-timer countdown beep (higher pitch on final second).
+ */
+export function playTimerBeep(muted: boolean, isFinal = false): void {
+  if (muted) return;
+  const ctx = getCtx();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(isFinal ? 1320 : 880, now);
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.09, now);
+  gain.gain.exponentialRampToValueAtTime(0.0008, now + (isFinal ? 0.14 : 0.08));
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + (isFinal ? 0.15 : 0.09));
+}

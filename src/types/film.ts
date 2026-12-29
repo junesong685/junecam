@@ -50,6 +50,16 @@ export type SoftFocusMode =
 
 export type SkinSoftenMode = 'off' | 'low' | 'mid' | 'high';
 
+export type HalationMode = 'off' | 'low' | 'mid' | 'strong';
+
+export type VignetteMode = 'off' | 'low' | 'mid' | 'strong';
+
+export type FilmBorderMode = 'none' | 'white-classic' | 'film-black' | 'polaroid';
+
+export type TimerSeconds = 0 | 3 | 10;
+
+export type FillLightMode = 'off' | 'cool-white' | 'warm-pink';
+
 export type DateStampFormat =
   | 'off'
   | 'yy-mm-dd'
@@ -78,11 +88,14 @@ export interface FilmRecipe {
   wbGM: number;
   grain: GrainMode;
   softFocus: SoftFocusMode;
+  halation: HalationMode;
+  vignette: VignetteMode;
   skinSoften: SkinSoftenMode;
   dateFormat: DateStampFormat;
   dateStyle: DateStampStyle;
   aspectRatio: AspectRatioMode;
   aspectFraming: AspectFramingMode;
+  filmBorder: FilmBorderMode;
   /** Viewfinder-only aids (never baked into exported photo) */
   zebra: boolean;
   showGrid: boolean;
@@ -145,11 +158,14 @@ export const DEFAULT_RECIPE: FilmRecipe = {
   wbGM: 0,
   grain: 'off',
   softFocus: 'off',
+  halation: 'off',
+  vignette: 'off',
   skinSoften: 'off',
   dateFormat: 'off',
   dateStyle: 'orange-glow',
   aspectRatio: 'original',
   aspectFraming: 'crop',
+  filmBorder: 'none',
   zebra: false,
   showGrid: true,
   showHistogram: false,

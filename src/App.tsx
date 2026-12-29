@@ -11,7 +11,10 @@ import {
   RefreshCw,
   Settings2,
   Sparkles,
+  Sun,
   SwitchCamera,
+  Timer,
+  Zap,
 } from 'lucide-react';
 import {
   AspectFramingMode,
@@ -20,9 +23,12 @@ import {
   DateStampStyle,
   DEFAULT_RECIPE,
   ExportFormat,
+  FillLightMode,
+  FilmBorderMode,
   FilmRecipe,
   FilmRollShot,
   GrainMode,
+  HalationMode,
   LoadedLut3D,
   LutCategory,
   LutEntry,
@@ -30,12 +36,14 @@ import {
   SkinSoftenMode,
   SoftFocusMode,
   SourcePhoto,
+  TimerSeconds,
+  VignetteMode,
 } from './types/film';
 import { loadLut3D, parseCubeFile, parseYf4File } from './engine/lutLoader';
 import { parseJpegExif } from './engine/exifUtils';
 import { computeOutputDimensions, WebGLFilmEngine } from './engine/webglFilmEngine';
 import { formatDateStampText } from './engine/dateStamp';
-import { playDialTick, playShutterSound } from './engine/shutterAudio';
+import { playDialTick, playShutterSound, playTimerBeep } from './engine/shutterAudio';
 import {
   clearAllShotsFromDb,
   deleteShotFromDb,
@@ -91,6 +99,20 @@ const SOFT_OPTS: { value: SoftFocusMode; label: string }[] = [
   { value: 'black-strong', label: '黑柔·强' },
 ];
 
+const HALATION_OPTS: { value: HalationMode; label: string }[] = [
+  { value: 'off', label: '关闭' },
+  { value: 'low', label: '弱' },
+  { value: 'mid', label: '中' },
+  { value: 'strong', label: '强' },
+];
+
+const VIGNETTE_OPTS: { value: VignetteMode; label: string }[] = [
+  { value: 'off', label: '关闭' },
+  { value: 'low', label: '弱' },
+  { value: 'mid', label: '中' },
+  { value: 'strong', label: '强' },
+];
+
 const GRAIN_OPTS: { value: GrainMode; label: string }[] = [
   { value: 'off', label: '关闭' },
   { value: 'fuji-low', label: '细·弱' },
@@ -108,6 +130,13 @@ const SKIN_OPTS: { value: SkinSoftenMode; label: string }[] = [
   { value: 'high', label: '细腻' },
 ];
 
+const BORDER_OPTS: { value: FilmBorderMode; label: string }[] = [
+  { value: 'none', label: '无边框' },
+  { value: 'white-classic', label: '经典白边' },
+  { value: 'film-black', label: '胶片黑边' },
+  { value: 'polaroid', label: '拍立得' },
+];
+
 const DATE_FMT_OPTS: { value: DateStampFormat; label: string }[] = [
   { value: 'off', label: '关闭' },
   { value: 'yy-mm-dd', label: "'YY MM DD" },
@@ -121,6 +150,9 @@ const DATE_STYLE_OPTS: { value: DateStampStyle; label: string }[] = [
   { value: 'film-red', label: '胶片红' },
   { value: 'vintage-white', label: '复古纯白' },
 ];
+
+const TIMER_CYCLE: TimerSeconds[] = [0, 3, 10];
+const FILL_CYCLE: FillLightMode[] = ['off', 'cool-white', 'warm-pink'];
 
 async function decodePhotoFromBlob(
   blob: Blob,
@@ -166,7 +198,7 @@ function hydrateStoredShot(rec: StoredShotRecord): FilmRollShot {
     sourceWidth: rec.sourceWidth,
     sourceHeight: rec.sourceHeight,
     sourceMime: rec.sourceMime,
-    recipe: rec.recipe,
+    recipe: { ...DEFAULT_RECIPE, ...rec.recipe },
     outputWidth: rec.outputWidth,
     outputHeight: rec.outputHeight,
     exportFormat: rec.exportFormat,
@@ -208,6 +240,7 @@ interface DevelopJob {
   sourceName: string;
   recipe: FilmRecipe;
   lutData: LoadedLut3D | null;
+  lutLabel: string;
   lutCode: string;
   format: ExportFormat;
 }
@@ -227,6 +260,13 @@ export default function App() {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraRes, setCameraRes] = useState<{ w: number; h: number } | null>(null);
   const [zoomSupport, setZoomSupport] = useState<{ min: number; max: number; cur: number } | null>(null);
+  const [torchSupported, setTorchSupported] = useState(false);
+
+  // Self-Timer & Front Screen Fill Light / Rear Torch
+  const [timerSec, setTimerSec] = useState<TimerSeconds>(0);
+  const [countdownLeft, setCountdownLeft] = useState<number | null>(null);
+  const [fillLight, setFillLight] = useState<FillLightMode>('off');
+  const [fillFlashActive, setFillFlashActive] = useState(false);
 
   // Photo Edit / Sample Source
   const [activeSampleId, setActiveSampleId] = useState<string>('cafe');
@@ -249,7 +289,7 @@ export default function App() {
   const [shutterFlash, setShutterFlash] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [filmRoll, setFilmRoll] = useState<FilmRollShot[]>([]);
-  const [afPulse, setAfPulse] = useState<{ x: number; y: number; visible: boolean }>({
+  const [afFocus, setAfFocus] = useState<{ x: number; y: number; visible: boolean }>({
     x: 50,
     y: 50,
     visible: false,
@@ -276,9 +316,17 @@ export default function App() {
   const processingQueueRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
   const afTimerRef = useRef<number | null>(null);
+  const countdownIntervalRef = useRef<number | null>(null);
   const swipeHudTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
-  const pointerStartRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const pointerStartRef = useRef<{
+    x: number;
+    y: number;
+    startEV: number;
+    moved: boolean;
+    draggingEV: boolean;
+  } | null>(null);
+  const evTrackDragRef = useRef<{ startY: number; startEV: number } | null>(null);
   const splitDragRef = useRef(false);
   const modeRef = useRef(mode);
   const facingRef = useRef(facingMode);
@@ -298,16 +346,23 @@ export default function App() {
   const showSwipeHud = useCallback((text: string) => {
     setSwipeHud(text);
     if (swipeHudTimerRef.current) window.clearTimeout(swipeHudTimerRef.current);
-    swipeHudTimerRef.current = window.setTimeout(() => setSwipeHud(null), 900);
+    swipeHudTimerRef.current = window.setTimeout(() => setSwipeHud(null), 950);
   }, []);
 
-  const triggerAfPulse = useCallback((xPct = 50, yPct = 50) => {
-    setAfPulse({ x: xPct, y: yPct, visible: true });
+  const scheduleAfHide = useCallback((delayMs = 3400) => {
     if (afTimerRef.current) window.clearTimeout(afTimerRef.current);
     afTimerRef.current = window.setTimeout(() => {
-      setAfPulse((prev) => ({ ...prev, visible: false }));
-    }, 600);
+      setAfFocus((prev) => ({ ...prev, visible: false }));
+    }, delayMs);
   }, []);
+
+  const triggerAfFocus = useCallback(
+    (xPct = 50, yPct = 50, keepMs = 3400) => {
+      setAfFocus({ x: Math.max(12, Math.min(88, xPct)), y: Math.max(18, Math.min(82, yPct)), visible: true });
+      scheduleAfHide(keepMs);
+    },
+    [scheduleAfHide]
+  );
 
   // Persist user's active recipe & export format across sessions
   useEffect(() => {
@@ -318,7 +373,7 @@ export default function App() {
     }
   }, [recipe, exportFormat]);
 
-  // 1. Load 35-LUT Manifest & Hydrate Persistent IndexedDB Film Roll on boot!
+  // 1. Load 35-LUT Manifest & Hydrate Persistent IndexedDB Film Roll
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -335,8 +390,7 @@ export default function App() {
     (async () => {
       const records = await loadAllShotsFromDb();
       if (cancelled || records.length === 0) return;
-      const hydrated = records.map(hydrateStoredShot);
-      setFilmRoll(hydrated);
+      setFilmRoll(records.map(hydrateStoredShot));
     })();
 
     return () => {
@@ -344,7 +398,7 @@ export default function App() {
     };
   }, [showToast]);
 
-  // 2. Initialize WebGL2 Film Engine + handle iOS GPU context loss recovery
+  // 2. Initialize WebGL2 Film Engine + iOS GPU context recovery
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -360,13 +414,8 @@ export default function App() {
     };
 
     initEngine();
-
-    const onContextLost = (e: Event) => {
-      e.preventDefault();
-    };
-    const onContextRestored = () => {
-      initEngine();
-    };
+    const onContextLost = (e: Event) => e.preventDefault();
+    const onContextRestored = () => initEngine();
     canvas.addEventListener('webglcontextlost', onContextLost, false);
     canvas.addEventListener('webglcontextrestored', onContextRestored, false);
 
@@ -404,7 +453,7 @@ export default function App() {
     };
   }, [activeLutEntry, showToast]);
 
-  // 4. Live Camera Stream Lifecycle + Auto-Resume on Return from Background / Share Sheet!
+  // 4. Live Camera Stream Lifecycle + Auto-Resume + Torch Sync
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
@@ -416,6 +465,7 @@ export default function App() {
     setCameraState('idle');
     setCameraRes(null);
     setZoomSupport(null);
+    setTorchSupported(false);
   }, []);
 
   const startCamera = useCallback(
@@ -455,13 +505,15 @@ export default function App() {
           await video.play();
           setCameraRes({ w: video.videoWidth, h: video.videoHeight });
           setCameraState('active');
-          triggerAfPulse(50, 50);
 
           const track = stream.getVideoTracks()[0];
-          const caps = track?.getCapabilities?.() as { zoom?: { min: number; max: number } } | undefined;
+          const caps = track?.getCapabilities?.() as
+            | { zoom?: { min: number; max: number }; torch?: boolean }
+            | undefined;
           if (caps?.zoom && caps.zoom.max > caps.zoom.min) {
             setZoomSupport({ min: caps.zoom.min, max: caps.zoom.max, cur: Math.max(caps.zoom.min, 1) });
           }
+          setTorchSupported(Boolean(caps?.torch));
         }
       } catch (err) {
         console.error(err);
@@ -473,10 +525,19 @@ export default function App() {
         );
       }
     },
-    [stopCamera, triggerAfPulse]
+    [stopCamera]
   );
 
-  // Ensure live video keeps playing smoothly (fixes iOS Safari stalling after modals/backgrounding)
+  // Sync hardware rear LED torch when on rear camera & torch supported
+  useEffect(() => {
+    if (mode !== 'camera' || facingMode !== 'environment' || !torchSupported) return;
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    track
+      .applyConstraints({ advanced: [{ torch: fillLight !== 'off' } as MediaTrackConstraintSet] })
+      .catch(() => {});
+  }, [mode, facingMode, torchSupported, fillLight]);
+
   const ensureCameraAlive = useCallback(() => {
     if (modeRef.current !== 'camera') return;
     const stream = streamRef.current;
@@ -488,9 +549,7 @@ export default function App() {
       return;
     }
     if (video && video.paused) {
-      video.play().catch(() => {
-        startCamera(facingRef.current);
-      });
+      video.play().catch(() => startCamera(facingRef.current));
     }
   }, [startCamera]);
 
@@ -507,9 +566,7 @@ export default function App() {
 
   useEffect(() => {
     const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        ensureCameraAlive();
-      }
+      if (document.visibilityState === 'visible') ensureCameraAlive();
     };
     const onPageShow = () => ensureCameraAlive();
     document.addEventListener('visibilitychange', onVisible);
@@ -678,13 +735,12 @@ export default function App() {
         setSourcePhoto(photo);
         setActiveSampleId(target.id);
         setMode('photo');
-        triggerAfPulse(50, 48);
       } catch (err) {
         console.error(err);
         showToast('样张加载失败', false);
       }
     },
-    [showToast, triggerAfPulse]
+    [showToast]
   );
 
   const handlePhotoFile = useCallback(
@@ -693,7 +749,6 @@ export default function App() {
         const photo = await decodePhotoFromBlob(file, file.name, `user-${Date.now()}`, false);
         setSourcePhoto(photo);
         setMode('photo');
-        triggerAfPulse(50, 50);
         const mp = ((photo.naturalWidth * photo.naturalHeight) / 1_000_000).toFixed(1);
         showToast(`已载入原图 ${photo.naturalWidth}×${photo.naturalHeight} (${mp}MP)`);
       } catch (err) {
@@ -701,7 +756,7 @@ export default function App() {
         showToast('图片解析失败，请选择 JPG / PNG / WebP 原图', false);
       }
     },
-    [showToast, triggerAfPulse]
+    [showToast]
   );
 
   const handleCustomLutFile = useCallback(
@@ -723,7 +778,6 @@ export default function App() {
     [patchRecipe, showToast]
   );
 
-  // Explicit Save / Share ONLY when user triggers it inside the Film Roll Gallery!
   const handleShareShot = useCallback(async (shot: FilmRollShot) => {
     try {
       const file = new File([shot.blob], shot.name, { type: shot.blob.type });
@@ -745,7 +799,6 @@ export default function App() {
         await navigator.share({ files, title: `junecam (${files.length})` });
         return;
       }
-      // Desktop fallback: download sequentially
       filmRoll.forEach((s, idx) => {
         window.setTimeout(() => triggerBlobDownload(s.outputUrl, s.name), idx * 180);
       });
@@ -755,7 +808,7 @@ export default function App() {
     }
   }, [filmRoll, showToast]);
 
-  // Background Serial Develop & IndexedDB Persistence Queue (never blocks continuous shooting!)
+  // Background Serial Develop & IndexedDB Persistence Queue
   const processDevelopQueue = useCallback(async () => {
     if (processingQueueRef.current) return;
     processingQueueRef.current = true;
@@ -782,11 +835,11 @@ export default function App() {
             recipe: job.recipe,
             lut: job.lutData,
             format: job.format,
+            lutLabel: job.lutLabel,
+            lutCode: job.lutCode,
           });
 
           const outUrl = URL.createObjectURL(result.blob);
-
-          // Build compact JPEG thumbnail Blob for instant persistent gallery loading
           const thumbBlob = await new Promise<Blob>((resolve, reject) => {
             const img = new Image();
             img.onload = () => {
@@ -796,11 +849,7 @@ export default function App() {
               tc.width = tw;
               tc.height = th;
               tc.getContext('2d')!.drawImage(img, 0, 0, tw, th);
-              tc.toBlob(
-                (b) => (b ? resolve(b) : reject(new Error('thumb failed'))),
-                'image/jpeg',
-                0.82
-              );
+              tc.toBlob((b) => (b ? resolve(b) : reject(new Error('thumb failed'))), 'image/jpeg', 0.82);
             };
             img.onerror = () => reject(new Error('thumb decode failed'));
             img.src = outUrl;
@@ -830,7 +879,6 @@ export default function App() {
             cameraModel: decoded.exif.cameraModel,
           };
 
-          // Persist to IndexedDB so shots survive refresh / background / closing browser!
           saveShotToDb(record).catch((err) => console.warn('IndexedDB save failed:', err));
 
           const shot: FilmRollShot = {
@@ -853,9 +901,7 @@ export default function App() {
             blob: result.blob,
           };
 
-          if (shouldRevokeDecoded) {
-            URL.revokeObjectURL(decoded.objectUrl);
-          }
+          if (shouldRevokeDecoded) URL.revokeObjectURL(decoded.objectUrl);
 
           setFilmRoll((prev) => [shot, ...prev]);
           showToast(`已存入左下角图库 · ${result.width}×${result.height}`);
@@ -864,7 +910,6 @@ export default function App() {
           showToast(err instanceof Error ? err.message : '保存成片失败', false);
         } finally {
           setPendingCount((c) => Math.max(0, c - 1));
-          // Make sure live camera stays actively playing after GPU export
           ensureCameraAlive();
         }
       }
@@ -873,8 +918,8 @@ export default function App() {
     }
   }, [showToast, ensureCameraAlive]);
 
-  // Non-Blocking Shutter Press: Instant Capture -> Save Silently to Bottom-Left Persistent Gallery!
-  const handleShutterPress = useCallback(async () => {
+  // Execute Immediate Capture (called directly or at end of Self-Timer countdown)
+  const executeCaptureNow = useCallback(async () => {
     const engine = engineRef.current;
     if (!engine) return;
 
@@ -883,13 +928,20 @@ export default function App() {
       return;
     }
 
-    // Immediate tactile shutter click + curtain blink (never blocks rapid shooting!)
+    // Front-camera screen fill flash: illuminate user's face briefly right before snapping!
+    const useScreenFlash = mode === 'camera' && facingMode === 'user' && fillLight !== 'off';
+    if (useScreenFlash) {
+      setFillFlashActive(true);
+      await new Promise((r) => window.setTimeout(r, 170));
+    }
+
     playShutterSound(muted);
     setShutterFlash(true);
     window.setTimeout(() => setShutterFlash(false), 95);
 
     const recipeSnap: FilmRecipe = { ...recipe };
     const lutDataSnap = activeLutData;
+    const lutLabelSnap = activeLutEntry ? activeLutEntry.zh : '原图直出';
     const lutCodeSnap = activeLutEntry ? activeLutEntry.code : 'ORIG';
     const formatSnap = exportFormat;
     const jobId = `shot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -904,9 +956,6 @@ export default function App() {
         const stream = streamRef.current;
         const track = stream?.getVideoTracks()[0];
 
-        // Fast, zero-stall capture:
-        // On Android Chrome rear camera with ImageCapture, use takePhoto() if available AND keep video playing;
-        // On iOS Safari & front camera, snapshot full native videoWidth x videoHeight immediately (~8ms)!
         const ImgCap = (
           window as unknown as {
             ImageCapture?: new (t: MediaStreamTrack) => { takePhoto: () => Promise<Blob> };
@@ -941,7 +990,6 @@ export default function App() {
             } else {
               rawBlob = rawShot;
             }
-            // Ensure video did not pause after hardware takePhoto
             if (video?.paused) video.play().catch(() => {});
           } catch {
             rawBlob = null;
@@ -993,6 +1041,7 @@ export default function App() {
         sourceName,
         recipe: recipeSnap,
         lutData: lutDataSnap,
+        lutLabel: lutLabelSnap,
         lutCode: lutCodeSnap,
         format: formatSnap,
       });
@@ -1001,11 +1050,16 @@ export default function App() {
     } catch (err) {
       console.error(err);
       showToast(err instanceof Error ? err.message : '拍摄失败', false);
+    } finally {
+      if (useScreenFlash) {
+        window.setTimeout(() => setFillFlashActive(false), 120);
+      }
     }
   }, [
     mode,
     cameraState,
     facingMode,
+    fillLight,
     sourcePhoto,
     recipe,
     activeLutData,
@@ -1015,6 +1069,44 @@ export default function App() {
     showToast,
     processDevelopQueue,
   ]);
+
+  const cancelCountdown = useCallback(() => {
+    if (countdownIntervalRef.current) {
+      window.clearInterval(countdownIntervalRef.current);
+      countdownIntervalRef.current = null;
+    }
+    setCountdownLeft(null);
+  }, []);
+
+  useEffect(() => () => cancelCountdown(), [cancelCountdown]);
+
+  // Shutter Press Handler (supports 3s / 10s Self-Timer countdown + cancel-on-tap)
+  const handleShutterPress = useCallback(() => {
+    if (countdownLeft !== null) {
+      cancelCountdown();
+      showToast('已取消倒计时');
+      return;
+    }
+
+    if (mode === 'camera' && cameraState === 'active' && timerSec > 0) {
+      let remaining: number = timerSec;
+      setCountdownLeft(remaining);
+      playTimerBeep(muted, remaining === 1);
+      countdownIntervalRef.current = window.setInterval(() => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          cancelCountdown();
+          executeCaptureNow();
+        } else {
+          setCountdownLeft(remaining);
+          playTimerBeep(muted, remaining === 1);
+        }
+      }, 1000);
+      return;
+    }
+
+    executeCaptureNow();
+  }, [countdownLeft, cancelCountdown, mode, cameraState, timerSec, muted, showToast, executeCaptureNow]);
 
   // Desktop keyboard shortcuts
   useEffect(() => {
@@ -1058,10 +1150,14 @@ export default function App() {
     return { label: `1:1 原像素 · ${d.outW}×${d.outH}`, isLive: false };
   }, [mode, cameraState, cameraRes, sourcePhoto, recipe.aspectRatio, recipe.aspectFraming]);
 
+  const stampDateObj = useMemo(
+    () => (mode === 'photo' && sourcePhoto?.exif.dateTimeOriginal ? sourcePhoto.exif.dateTimeOriginal : new Date()),
+    [mode, sourcePhoto]
+  );
+
   const dateStampPreview = useMemo(() => {
     if (recipe.dateFormat === 'off' || !canvasBox) return null;
-    const stampDate = mode === 'photo' && sourcePhoto?.exif.dateTimeOriginal ? sourcePhoto.exif.dateTimeOriginal : new Date();
-    const text = formatDateStampText(recipe.dateFormat, stampDate);
+    const text = formatDateStampText(recipe.dateFormat, stampDateObj);
     const dims = computeOutputDimensions(canvasBox.width, canvasBox.height, recipe.aspectRatio, recipe.aspectFraming);
     const ar = dims.activeRect;
     const shortSide = Math.min(ar.w, ar.h);
@@ -1074,11 +1170,22 @@ export default function App() {
       right: Math.max(8, rightOffset),
       bottom: Math.max(8, bottomOffset),
     };
-  }, [mode, recipe.dateFormat, recipe.aspectRatio, recipe.aspectFraming, canvasBox, sourcePhoto]);
+  }, [recipe.dateFormat, recipe.aspectRatio, recipe.aspectFraming, canvasBox, stampDateObj]);
+
+  const borderDateStr = useMemo(() => {
+    const d = stampDateObj;
+    return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
+  }, [stampDateObj]);
 
   const hasToneActive = recipe.exposureEV !== 0 || recipe.wbAB !== 0 || recipe.wbGM !== 0 || recipe.lutStrength < 0.99;
-  const hasTextureActive = recipe.softFocus !== 'off' || recipe.grain !== 'off' || recipe.skinSoften !== 'off';
-  const hasFrameActive = recipe.aspectRatio !== 'original' || recipe.dateFormat !== 'off';
+  const hasTextureActive =
+    recipe.softFocus !== 'off' ||
+    recipe.halation !== 'off' ||
+    recipe.grain !== 'off' ||
+    recipe.vignette !== 'off' ||
+    recipe.skinSoften !== 'off';
+  const hasFrameActive =
+    recipe.aspectRatio !== 'original' || recipe.filmBorder !== 'none' || recipe.dateFormat !== 'off';
 
   const cycleAspect = () => {
     const idx = ASPECT_CYCLE.indexOf(recipe.aspectRatio);
@@ -1086,6 +1193,37 @@ export default function App() {
     patchRecipe({ aspectRatio: next });
     showSwipeHud(`画幅 · ${ASPECT_LABELS[next]}`);
   };
+
+  const cycleTimer = () => {
+    const idx = TIMER_CYCLE.indexOf(timerSec);
+    const next = TIMER_CYCLE[(idx + 1) % TIMER_CYCLE.length];
+    setTimerSec(next);
+    showSwipeHud(next === 0 ? '定时自拍 · 关闭' : `定时自拍 · ${next} 秒`);
+  };
+
+  const cycleFillLight = () => {
+    const idx = FILL_CYCLE.indexOf(fillLight);
+    const next = FILL_CYCLE[(idx + 1) % FILL_CYCLE.length];
+    setFillLight(next);
+    const label =
+      next === 'off'
+        ? '补光灯 · 关闭'
+        : next === 'cool-white'
+          ? facingMode === 'user'
+            ? '自拍补光 · 冷白柔光'
+            : torchSupported
+              ? '后置补光灯 · 开启'
+              : '补光模式 · 冷白（切前置自拍生效）'
+          : facingMode === 'user'
+            ? '自拍补光 · 暖粉柔光'
+            : torchSupported
+              ? '后置补光灯 · 开启'
+              : '补光模式 · 暖粉（切前置自拍生效）';
+    showSwipeHud(label);
+  };
+
+  // Vertical EV position inside Sun Track (0% top = +2.0 EV, 100% bottom = -2.0 EV)
+  const sunTopPct = ((2.0 - recipe.exposureEV) / 4.0) * 100;
 
   return (
     <div
@@ -1102,6 +1240,11 @@ export default function App() {
         }
       }}
     >
+      {/* Full-Screen Bright Fill Light Panel during Front Selfie Capture */}
+      {fillFlashActive && fillLight !== 'off' && (
+        <div className={`fill-flash-screen ${fillLight}`} />
+      )}
+
       <input
         ref={fileInputRef}
         type="file"
@@ -1153,6 +1296,31 @@ export default function App() {
           </div>
 
           <div className="top-actions">
+            {mode === 'camera' && (
+              <>
+                <button
+                  type="button"
+                  className={`icon-btn ${
+                    fillLight === 'cool-white' ? 'fill-cool' : fillLight === 'warm-pink' ? 'fill-warm' : ''
+                  }`}
+                  title="补光灯：关闭 / 冷白柔光 / 暖粉柔光"
+                  onClick={cycleFillLight}
+                >
+                  <Zap size={14} fill={fillLight !== 'off' ? 'currentColor' : 'none'} />
+                </button>
+
+                <button
+                  type="button"
+                  className={`icon-btn ${timerSec > 0 ? 'active' : ''}`}
+                  title="定时自拍：关闭 / 3秒 / 10秒"
+                  onClick={cycleTimer}
+                >
+                  <Timer size={14} />
+                  {timerSec > 0 && <span className="icon-mini-tag">{timerSec}s</span>}
+                </button>
+              </>
+            )}
+
             <button
               type="button"
               className={`ratio-quick-btn ${recipe.aspectRatio !== 'original' ? 'active' : ''}`}
@@ -1168,7 +1336,7 @@ export default function App() {
               title="A/B 分屏实时对比原图"
               onClick={() => setSplitEnabled((v) => !v)}
             >
-              <Columns2 size={15} />
+              <Columns2 size={14} />
             </button>
 
             <button
@@ -1177,7 +1345,7 @@ export default function App() {
               title="全部 35 款滤镜库"
               onClick={() => setLibOpen(true)}
             >
-              <LayoutGrid size={15} />
+              <LayoutGrid size={14} />
             </button>
 
             <button
@@ -1186,7 +1354,7 @@ export default function App() {
               title="画质与取景设置"
               onClick={() => setSettingsOpen((v) => !v)}
             >
-              <Settings2 size={15} />
+              <Settings2 size={14} />
             </button>
           </div>
 
@@ -1236,7 +1404,7 @@ export default function App() {
                 </span>
               </button>
               <button type="button" className="setting-row" onClick={() => setMuted((m) => !m)}>
-                <span>快门与拨盘音效</span>
+                <span>快门与提示音效</span>
                 <span className={`setting-state ${!muted ? 'on' : ''}`}>
                   {muted ? '静音' : '开启'}
                 </span>
@@ -1272,23 +1440,31 @@ export default function App() {
           className="viewfinder-stage"
           onPointerDown={(e) => {
             if (settingsOpen) setSettingsOpen(false);
-            if (splitDragRef.current) return;
+            if (splitDragRef.current || evTrackDragRef.current) return;
             const target = e.target as HTMLElement;
             if (
               target.closest('button') ||
               target.closest('input') ||
               target.closest('.split-line') ||
-              target.closest('.camera-fallback')
+              target.closest('.af-ev-track') ||
+              target.closest('.camera-fallback') ||
+              target.closest('.countdown-overlay')
             ) {
               return;
             }
-            pointerStartRef.current = { x: e.clientX, y: e.clientY, moved: false };
+            pointerStartRef.current = {
+              x: e.clientX,
+              y: e.clientY,
+              startEV: recipe.exposureEV,
+              moved: false,
+              draggingEV: false,
+            };
             if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
             longPressTimerRef.current = window.setTimeout(() => {
               if (pointerStartRef.current && !pointerStartRef.current.moved) {
                 setHoldingOriginal(true);
               }
-            }, 220);
+            }, 240);
           }}
           onPointerMove={(e) => {
             if (splitDragRef.current && canvasBox && stageRef.current) {
@@ -1297,13 +1473,21 @@ export default function App() {
               setSplitPos(Math.max(0.05, Math.min(0.95, relX)));
               return;
             }
-            if (pointerStartRef.current) {
-              const dx = e.clientX - pointerStartRef.current.x;
-              const dy = e.clientY - pointerStartRef.current.y;
-              if (Math.hypot(dx, dy) > 12) {
-                pointerStartRef.current.moved = true;
-                if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
-              }
+            const start = pointerStartRef.current;
+            if (!start) return;
+            const dx = e.clientX - start.x;
+            const dy = e.clientY - start.y;
+            if (Math.hypot(dx, dy) > 10) {
+              start.moved = true;
+              if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+            }
+            // iPhone Camera ergonomics: vertical drag while AF focus box is visible smoothly adjusts EV!
+            if (afFocus.visible && (start.draggingEV || (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx) * 1.35))) {
+              start.draggingEV = true;
+              const deltaEV = (-dy / 130) * 2.0;
+              const nextEV = Math.max(-2.0, Math.min(2.0, Math.round((start.startEV + deltaEV) * 10) / 10));
+              patchRecipe({ exposureEV: nextEV });
+              scheduleAfHide(3400);
             }
           }}
           onPointerUp={(e) => {
@@ -1319,7 +1503,7 @@ export default function App() {
             }
             const start = pointerStartRef.current;
             pointerStartRef.current = null;
-            if (!start) return;
+            if (!start || start.draggingEV) return;
 
             const dx = e.clientX - start.x;
             const dy = e.clientY - start.y;
@@ -1329,7 +1513,7 @@ export default function App() {
               const rect = stageRef.current.getBoundingClientRect();
               const xPct = ((e.clientX - rect.left) / rect.width) * 100;
               const yPct = ((e.clientY - rect.top) / rect.height) * 100;
-              triggerAfPulse(xPct, yPct);
+              triggerAfFocus(xPct, yPct, 3600);
               ensureCameraAlive();
             }
           }}
@@ -1340,6 +1524,11 @@ export default function App() {
             setHoldingOriginal(false);
           }}
         >
+          {/* Front Screen Fill Light Preview Ring */}
+          {mode === 'camera' && facingMode === 'user' && fillLight !== 'off' && (
+            <div className={`fill-light-ring ${fillLight}`} />
+          )}
+
           <div className="vf-top-hud">
             <div className="pixel-pill glass-pill mono">
               <span className={`pixel-dot ${pixelTelemetry.isLive ? 'live' : ''}`} />
@@ -1364,10 +1553,43 @@ export default function App() {
 
           {recipe.showHistogram && <HistogramOverlay data={histData} />}
 
+          {/* Live WebGL2 Canvas wrapped in WYSIWYG Film Border Frame */}
           <div className="viewfinder-canvas-wrap">
-            <canvas ref={canvasRef} className="viewfinder-canvas" />
+            <div className={`live-border-frame ${recipe.filmBorder}`}>
+              <div className="live-border-canvas-slot">
+                <canvas ref={canvasRef} className="viewfinder-canvas" />
+              </div>
+
+              {recipe.filmBorder === 'white-classic' && (
+                <div className="live-border-caption white-classic">
+                  <span style={{ fontWeight: 600 }}>{activeLutEntry ? activeLutEntry.zh : '原图直出'}</span>
+                  <span className="mono" style={{ color: '#858994', fontSize: 9 }}>
+                    junesong685 · {borderDateStr}
+                  </span>
+                </div>
+              )}
+
+              {recipe.filmBorder === 'film-black' && (
+                <div className="live-border-caption film-black">
+                  <span>JUNECAM 35MM · {activeLutEntry ? activeLutEntry.code : 'ORIG'}</span>
+                  <span style={{ opacity: 0.72 }}>{borderDateStr}</span>
+                </div>
+              )}
+
+              {recipe.filmBorder === 'polaroid' && (
+                <div className="live-border-caption polaroid">
+                  <span style={{ fontSize: 11.5, fontWeight: 600 }}>
+                    {activeLutEntry ? activeLutEntry.zh : '原图直出'}
+                  </span>
+                  <span className="mono" style={{ fontSize: 9, color: '#7d8088' }}>
+                    junesong685 · {borderDateStr}
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
 
+          {/* Canvas-Aligned Grid, Live Date Stamp & A/B Split Divider */}
           {canvasBox && (mode === 'photo' || cameraState === 'active') && (
             <div
               style={{
@@ -1420,10 +1642,85 @@ export default function App() {
             </div>
           )}
 
+          {/* Tap-to-Focus Reticle + Attached iPhone-Style Vertical Sun EV Slider */}
           <div
-            className={`af-box ${afPulse.visible ? 'locked' : ''}`}
-            style={{ left: `${afPulse.x}%`, top: `${afPulse.y}%` }}
-          />
+            className={`af-box ${afFocus.visible ? 'locked' : ''}`}
+            style={{ left: `${afFocus.x}%`, top: `${afFocus.y}%` }}
+          >
+            {afFocus.visible && (
+              <>
+                <button
+                  type="button"
+                  className="af-ev-readout"
+                  style={{ pointerEvents: 'auto', cursor: 'pointer' }}
+                  title="轻点归零曝光"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (recipe.exposureEV !== 0) {
+                      patchRecipe({ exposureEV: 0 });
+                      showSwipeHud('曝光已归零 0.0 EV');
+                      scheduleAfHide(2200);
+                    }
+                  }}
+                >
+                  {recipe.exposureEV > 0
+                    ? `+${recipe.exposureEV.toFixed(1)} EV`
+                    : `${recipe.exposureEV.toFixed(1)} EV`}
+                </button>
+                <div
+                  className={`af-ev-track ${afFocus.x > 74 ? 'side-left' : 'side-right'}`}
+                  aria-label="上下拖动调节曝光补偿"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    evTrackDragRef.current = { startY: e.clientY, startEV: recipe.exposureEV };
+                    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                    scheduleAfHide(5000);
+                  }}
+                  onPointerMove={(e) => {
+                    if (!evTrackDragRef.current) return;
+                    e.stopPropagation();
+                    const dy = e.clientY - evTrackDragRef.current.startY;
+                    const delta = (-dy / 100) * 2.0;
+                    const nextEV = Math.max(
+                      -2.0,
+                      Math.min(2.0, Math.round((evTrackDragRef.current.startEV + delta) * 10) / 10)
+                    );
+                    patchRecipe({ exposureEV: nextEV });
+                    scheduleAfHide(4000);
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
+                    evTrackDragRef.current = null;
+                    scheduleAfHide(3200);
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    patchRecipe({ exposureEV: 0 });
+                    showSwipeHud('曝光归零 0.0 EV');
+                  }}
+                >
+                  <div className="af-ev-rail">
+                    <div className="af-ev-sun" style={{ top: `${sunTopPct}%` }}>
+                      <Sun size={13} />
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Self-Timer Countdown Overlay */}
+          {countdownLeft !== null && (
+            <div className="countdown-overlay" onClick={cancelCountdown}>
+              <div key={countdownLeft} className="countdown-num glass-pill">
+                {countdownLeft}
+              </div>
+              <button type="button" className="mini-pill-btn glass-pill" style={{ color: '#fff' }}>
+                轻点取消倒计时
+              </button>
+            </div>
+          )}
 
           {holdingOriginal && <div className="swipe-hud glass-pill">原图（松手恢复滤镜）</div>}
           {!holdingOriginal && swipeHud && <div className="swipe-hud glass-pill">{swipeHud}</div>}
@@ -1468,7 +1765,7 @@ export default function App() {
 
           <div className={`shutter-flash ${shutterFlash ? 'firing' : ''}`} />
 
-          {(mode === 'photo' || cameraState === 'active') && (
+          {(mode === 'photo' || cameraState === 'active') && recipe.filmBorder === 'none' && (
             <div className="vf-bottom-hud">
               <button
                 type="button"
@@ -1549,7 +1846,7 @@ export default function App() {
               className={`deck-tab ${deckTab === 'frame' ? 'active' : ''}`}
               onClick={() => setDeckTab('frame')}
             >
-              <span>画幅·日期</span>
+              <span>画幅·框</span>
               {hasFrameActive && <span className="tab-dot" />}
             </button>
           </div>
@@ -1671,7 +1968,37 @@ export default function App() {
             )}
 
             {deckTab === 'texture' && (
-              <div className="panel-inner">
+              <div className="panel-inner" style={{ gap: 6 }}>
+                <div className="inline-param-row">
+                  <span className="param-label">红晕</span>
+                  <div className="chip-scroll">
+                    {HALATION_OPTS.map((o) => (
+                      <button
+                        key={o.value}
+                        type="button"
+                        className={`opt-chip ${recipe.halation === o.value ? 'active' : ''}`}
+                        onClick={() => patchRecipe({ halation: o.value })}
+                      >
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="inline-param-row">
+                  <span className="param-label">暗角</span>
+                  <div className="chip-scroll">
+                    {VIGNETTE_OPTS.map((o) => (
+                      <button
+                        key={o.value}
+                        type="button"
+                        className={`opt-chip ${recipe.vignette === o.value ? 'active' : ''}`}
+                        onClick={() => patchRecipe({ vignette: o.value })}
+                      >
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="inline-param-row">
                   <span className="param-label">柔焦</span>
                   <div className="chip-scroll">
@@ -1721,7 +2048,22 @@ export default function App() {
             )}
 
             {deckTab === 'frame' && (
-              <div className="panel-inner">
+              <div className="panel-inner" style={{ gap: 6 }}>
+                <div className="inline-param-row">
+                  <span className="param-label">边框</span>
+                  <div className="chip-scroll">
+                    {BORDER_OPTS.map((o) => (
+                      <button
+                        key={o.value}
+                        type="button"
+                        className={`opt-chip ${recipe.filmBorder === o.value ? 'active' : ''}`}
+                        onClick={() => patchRecipe({ filmBorder: o.value })}
+                      >
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="inline-param-row">
                   <span className="param-label">画幅</span>
                   <div className="chip-scroll">
@@ -1763,13 +2105,8 @@ export default function App() {
                         {o.label}
                       </button>
                     ))}
-                  </div>
-                </div>
-                {recipe.dateFormat !== 'off' && (
-                  <div className="inline-param-row">
-                    <span className="param-label">样式</span>
-                    <div className="chip-scroll">
-                      {DATE_STYLE_OPTS.map((o) => (
+                    {recipe.dateFormat !== 'off' &&
+                      DATE_STYLE_OPTS.map((o) => (
                         <button
                           key={o.value}
                           type="button"
@@ -1779,9 +2116,8 @@ export default function App() {
                           {o.label}
                         </button>
                       ))}
-                    </div>
                   </div>
-                )}
+                </div>
               </div>
             )}
           </div>
@@ -1808,7 +2144,13 @@ export default function App() {
               onClick={handleShutterPress}
             >
               <div className="shutter-core">
-                {mode === 'photo' ? <Check size={24} strokeWidth={2.6} /> : null}
+                {countdownLeft !== null ? (
+                  <span className="mono" style={{ fontSize: 18, fontWeight: 700 }}>
+                    {countdownLeft}
+                  </span>
+                ) : mode === 'photo' ? (
+                  <Check size={24} strokeWidth={2.6} />
+                ) : null}
               </div>
             </button>
 
@@ -1867,7 +2209,7 @@ export default function App() {
                 shot.sourcePhoto ??
                 (await decodePhotoFromBlob(shot.sourceBlob, shot.sourceName, `redev-${shot.id}`, false));
               setSourcePhoto(photo);
-              setRecipe({ ...shot.recipe });
+              setRecipe({ ...DEFAULT_RECIPE, ...shot.recipe });
               setMode('photo');
               showToast('已载入原始底片，可无损换滤镜重新保存');
             } catch (err) {
