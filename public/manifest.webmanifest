@@ -1,0 +1,18 @@
+{
+  "name": "junesong685",
+  "short_name": "junesong685",
+  "description": "Mobile-first WYSIWYG film camera with 35 real 3D LUTs and 1:1 lossless WebGL2 rendering.",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090a0c",
+  "theme_color": "#090a0c",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

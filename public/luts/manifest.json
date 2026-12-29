@@ -1,0 +1,707 @@
+{
+  "name": "junesong685",
+  "version": 2,
+  "count": 35,
+  "luts": [
+    {
+      "id": "new-cold-portrait",
+      "title": "New Cold Portrait",
+      "zh": "新冷白皮",
+      "en": "New Cold Portrait",
+      "code": "NEW",
+      "category": "portrait",
+      "bw": false,
+      "desc": "经典第一版干净冷白皮 · 去黄透亮、通透自然肤色",
+      "scene": "人像首选 / 咖啡馆",
+      "size": 33,
+      "file": "luts/new-cold-portrait.lut3d",
+      "swatches": [
+        "#202b34",
+        "#e3cdc6",
+        "#f7ae93",
+        "#5b9b7b",
+        "#54aadf"
+      ]
+    },
+    {
+      "id": "cold-white-portrait",
+      "title": "Cold Portrait",
+      "zh": "冷白皮人像",
+      "en": "Cold White Portrait",
+      "code": "COLD",
+      "category": "portrait",
+      "bw": false,
+      "desc": "清透冷白皮人像 · 柔和亮肤、清冷通透氛围",
+      "scene": "清冷人像 / 阴天",
+      "size": 13,
+      "file": "luts/cold-white-portrait.lut3d",
+      "swatches": [
+        "#202b36",
+        "#e3cdc6",
+        "#f7ae93",
+        "#5c9b7d",
+        "#55abe1"
+      ]
+    },
+    {
+      "id": "hasselblad-portrait",
+      "title": "Hasselblad Portrait",
+      "zh": "哈苏人像",
+      "en": "Hasselblad Portrait",
+      "code": "H-PT",
+      "category": "portrait",
+      "bw": false,
+      "desc": "哈苏人像调色 · 柔润自然肤质与柔和中调过渡",
+      "scene": "质感人像",
+      "size": 13,
+      "file": "luts/hasselblad-portrait.lut3d",
+      "swatches": [
+        "#292a2f",
+        "#d2aa84",
+        "#e07d2b",
+        "#3c9f46",
+        "#3e97d7"
+      ]
+    },
+    {
+      "id": "fuji-pro400h",
+      "title": "Fuji Pro 400H",
+      "zh": "富士 Pro 400H",
+      "en": "Fujifilm Pro 400H",
+      "code": "400H",
+      "category": "fuji",
+      "bw": false,
+      "desc": "日系清新青调负片 · 通透柔白肤色与轻盈高光",
+      "scene": "清新人像 / 晴天",
+      "size": 13,
+      "file": "luts/fuji-pro400h.lut3d",
+      "swatches": [
+        "#1d2830",
+        "#d6b292",
+        "#e98026",
+        "#31a449",
+        "#359de5"
+      ]
+    },
+    {
+      "id": "kodak-portra-400",
+      "title": "Kodak Portra 400",
+      "zh": "柯达 Portra 400",
+      "en": "Kodak Portra 400",
+      "code": "P400",
+      "category": "kodak",
+      "bw": false,
+      "desc": "胶片人像之王 · 肤色温柔细腻、高光宽容度极佳",
+      "scene": "人像 / 逆光日常",
+      "size": 33,
+      "file": "luts/kodak-portra-400.lut3d",
+      "swatches": [
+        "#1b2a32",
+        "#eac8b2",
+        "#e5a75a",
+        "#389b6e",
+        "#49a7cf"
+      ]
+    },
+    {
+      "id": "airy-day",
+      "title": "Airy Day",
+      "zh": "日系空气",
+      "en": "Airy Day",
+      "code": "AIRY",
+      "category": "portrait",
+      "bw": false,
+      "desc": "日系空气感高调 · 轻盈清透、柔和窗边与阴天利器",
+      "scene": "日系清新 / 人像",
+      "size": 33,
+      "file": "luts/airy-day.lut3d",
+      "swatches": [
+        "#2e353e",
+        "#d5b394",
+        "#e2893e",
+        "#44a457",
+        "#4a9fdd"
+      ]
+    },
+    {
+      "id": "fuji-nc",
+      "title": "Fuji Classic Neg",
+      "zh": "富士 NC 经典负片",
+      "en": "Fuji Classic Neg",
+      "code": "NC",
+      "category": "fuji",
+      "bw": false,
+      "desc": "富士经典负片 · 绿偏青、红橙复古，日常扫街万年王",
+      "scene": "日系街拍 / 约会",
+      "size": 33,
+      "file": "luts/fuji-nc.lut3d",
+      "swatches": [
+        "#202c34",
+        "#efc9b4",
+        "#f3a262",
+        "#338971",
+        "#5495d0"
+      ]
+    },
+    {
+      "id": "fuji-cc",
+      "title": "Fuji Classic Chrome",
+      "zh": "富士 CC 经典正片",
+      "en": "Fuji Classic Chrome",
+      "code": "CC",
+      "category": "fuji",
+      "bw": false,
+      "desc": "富士经典正片 · 低饱和克制冷灰，建筑纪实高级感",
+      "scene": "建筑 / 阴天纪实",
+      "size": 33,
+      "file": "luts/fuji-cc.lut3d",
+      "swatches": [
+        "#22262e",
+        "#e3c0b2",
+        "#ef986c",
+        "#338d54",
+        "#3792bc"
+      ]
+    },
+    {
+      "id": "fuji-nn",
+      "title": "Fuji Nostalgic Neg",
+      "zh": "富士 NN 怀旧负片",
+      "en": "Fuji Nostalgic Neg",
+      "code": "NN",
+      "category": "fuji",
+      "bw": false,
+      "desc": "富士怀旧负片 · 琥珀暖高光与柔和暗部，复古温情",
+      "scene": "夕阳 / 复古人像",
+      "size": 33,
+      "file": "luts/fuji-nn.lut3d",
+      "swatches": [
+        "#2b323e",
+        "#e6bea0",
+        "#ee9542",
+        "#46a56b",
+        "#3792c7"
+      ]
+    },
+    {
+      "id": "fuji-ra",
+      "title": "Fuji REALA ACE",
+      "zh": "富士 REALA ACE",
+      "en": "Fuji REALA ACE",
+      "code": "RA",
+      "category": "fuji",
+      "bw": false,
+      "desc": "富士 REALA ACE · 忠实自然色彩、过渡细腻准确",
+      "scene": "万能自然直出",
+      "size": 33,
+      "file": "luts/fuji-ra.lut3d",
+      "swatches": [
+        "#2c333b",
+        "#e2bba8",
+        "#ef935a",
+        "#37884c",
+        "#3b90cc"
+      ]
+    },
+    {
+      "id": "fuji-velvia-50",
+      "title": "Fuji Velvia 50",
+      "zh": "富士 Velvia 50 风光",
+      "en": "Fujifilm Velvia 50",
+      "code": "V50",
+      "category": "fuji",
+      "bw": false,
+      "desc": "高饱和风光反转片 · 蓝天绿树浓郁立体",
+      "scene": "风光 / 蓝天草地",
+      "size": 13,
+      "file": "luts/fuji-velvia-50.lut3d",
+      "swatches": [
+        "#17182c",
+        "#e2b07c",
+        "#fd7300",
+        "#0ab223",
+        "#0da5f9"
+      ]
+    },
+    {
+      "id": "ricoh-gr3-p",
+      "title": "Ricoh GR3 Positive",
+      "zh": "理光 GR3 正片",
+      "en": "Ricoh GR3 Positive",
+      "code": "GR+",
+      "category": "ricoh",
+      "bw": false,
+      "desc": "理光正片 · 高饱和高反差、夜晚直闪抓眼神色",
+      "scene": "街头 / 闪光灯直闪",
+      "size": 33,
+      "file": "luts/ricoh-gr3-p.lut3d",
+      "swatches": [
+        "#1d2024",
+        "#e0b9a7",
+        "#ed875f",
+        "#4e9359",
+        "#0081bc"
+      ]
+    },
+    {
+      "id": "ricoh-gr3-n",
+      "title": "Ricoh GR3 Negative",
+      "zh": "理光 GR3 负片",
+      "en": "Ricoh GR3 Negative",
+      "code": "GR-",
+      "category": "ricoh",
+      "bw": false,
+      "desc": "理光负片 · 松弛低对比淡雅胶片，随手拍高级",
+      "scene": "松弛日常 / 扫街",
+      "size": 33,
+      "file": "luts/ricoh-gr3-n.lut3d",
+      "swatches": [
+        "#282d32",
+        "#eacfbe",
+        "#fdab83",
+        "#4b9575",
+        "#73a8ce"
+      ]
+    },
+    {
+      "id": "sony-fl-film",
+      "title": "Sony FL Film",
+      "zh": "索尼 FL 胶片",
+      "en": "Sony FL Film",
+      "code": "FL",
+      "category": "ricoh",
+      "bw": false,
+      "desc": "索尼 FL 胶片外观 · 微微青灰与克制电影感",
+      "scene": "日常扫街 / 咖啡馆",
+      "size": 13,
+      "file": "luts/sony-fl-film.lut3d",
+      "swatches": [
+        "#232b30",
+        "#f4ded2",
+        "#ffc4a4",
+        "#5ca773",
+        "#5cb8db"
+      ]
+    },
+    {
+      "id": "kodak-gold-200",
+      "title": "Kodak Gold 200",
+      "zh": "柯达金 200",
+      "en": "Kodak Gold 200",
+      "code": "G200",
+      "category": "kodak",
+      "bw": false,
+      "desc": "经典暖金胶片 · 浓郁落日黄与怀旧夏日阳光感",
+      "scene": "日落 / 晚霞海边",
+      "size": 33,
+      "file": "luts/kodak-gold-200.lut3d",
+      "swatches": [
+        "#1f2427",
+        "#e7c8ab",
+        "#dea354",
+        "#3f975c",
+        "#5fa9c8"
+      ]
+    },
+    {
+      "id": "kodak-colorplus-200",
+      "title": "Kodak ColorPlus 200",
+      "zh": "柯达 ColorPlus 200",
+      "en": "Kodak ColorPlus 200",
+      "code": "CP200",
+      "category": "kodak",
+      "bw": false,
+      "desc": "明快复古日常胶片 · 温暖通透、晴天氛围极佳",
+      "scene": "晴天日常 / 美食",
+      "size": 33,
+      "file": "luts/kodak-colorplus-200.lut3d",
+      "swatches": [
+        "#16222d",
+        "#eacaa7",
+        "#e7b056",
+        "#379362",
+        "#468eb9"
+      ]
+    },
+    {
+      "id": "kodak-5207e",
+      "title": "Kodak 5207E",
+      "zh": "柯达 5207 电影卷",
+      "en": "Kodak 5207E Cinema",
+      "code": "5207",
+      "category": "kodak",
+      "bw": false,
+      "desc": "250D 日光电影卷 · 扎实电影感中调与青绿暗部",
+      "scene": "白天电影感",
+      "size": 33,
+      "file": "luts/kodak-5207e.lut3d",
+      "swatches": [
+        "#1e2c37",
+        "#e5c7b3",
+        "#f1a762",
+        "#6e9e73",
+        "#6fa0d0"
+      ]
+    },
+    {
+      "id": "kodak-5219t",
+      "title": "Kodak 5219T",
+      "zh": "柯达 5219 / 800T 夜景",
+      "en": "Kodak 5219T Night",
+      "code": "800T",
+      "category": "kodak",
+      "bw": false,
+      "desc": "500T 灯光电影卷 · 蓝调霓虹夜景与暖黄路灯神器",
+      "scene": "夜景 / 霓虹 + 黑柔",
+      "size": 33,
+      "file": "luts/kodak-5219t.lut3d",
+      "swatches": [
+        "#1e2b35",
+        "#deccb6",
+        "#deaa4a",
+        "#2fa981",
+        "#35a3da"
+      ]
+    },
+    {
+      "id": "kodak-ektar-100",
+      "title": "Kodak Ektar 100",
+      "zh": "柯达 Ektar 100",
+      "en": "Kodak Ektar 100",
+      "code": "E100",
+      "category": "kodak",
+      "bw": false,
+      "desc": "超细颗粒高反差彩色负片 · 红蓝艳丽抓眼",
+      "scene": "旅行 / 建筑色彩",
+      "size": 13,
+      "file": "luts/kodak-ektar-100.lut3d",
+      "swatches": [
+        "#181d2c",
+        "#e4ae80",
+        "#fd7501",
+        "#17a92f",
+        "#1a9ef3"
+      ]
+    },
+    {
+      "id": "kodachrome-64",
+      "title": "Kodachrome 64",
+      "zh": "柯达 Kodachrome 64",
+      "en": "Kodachrome 64",
+      "code": "K64",
+      "category": "kodak",
+      "bw": false,
+      "desc": "传奇反转片 · 深沉红橙与厚重纪实年代感",
+      "scene": "纪实 / 复古旅行",
+      "size": 13,
+      "file": "luts/kodachrome-64.lut3d",
+      "swatches": [
+        "#161c2c",
+        "#e7ae7c",
+        "#fe7504",
+        "#1da62f",
+        "#209ced"
+      ]
+    },
+    {
+      "id": "hasselblad-natural",
+      "title": "Hasselblad Natural",
+      "zh": "哈苏自然",
+      "en": "Hasselblad Natural",
+      "code": "HNCS",
+      "category": "leica",
+      "bw": false,
+      "desc": "哈苏中画幅自然色彩 · 真实通透的天空与肤色",
+      "scene": "风光 / 自然光",
+      "size": 33,
+      "file": "luts/hasselblad-natural.lut3d",
+      "swatches": [
+        "#1a222c",
+        "#d1ac8c",
+        "#df7b27",
+        "#2fa044",
+        "#3396dd"
+      ]
+    },
+    {
+      "id": "leica-mtone",
+      "title": "Leica M Tone",
+      "zh": "徕卡 M Tone",
+      "en": "Leica M Tone",
+      "code": "M",
+      "category": "leica",
+      "bw": false,
+      "desc": "德味浓郁反差 · 暗部扎实厚重、光影雕塑感",
+      "scene": "硬朗街头 / 建筑",
+      "size": 33,
+      "file": "luts/leica-mtone.lut3d",
+      "swatches": [
+        "#11171a",
+        "#eecab3",
+        "#ff9768",
+        "#46a159",
+        "#4b91ce"
+      ]
+    },
+    {
+      "id": "leica-qclassic",
+      "title": "Leica Q Classic",
+      "zh": "徕卡 Q Classic",
+      "en": "Leica Q Classic",
+      "code": "Q",
+      "category": "leica",
+      "bw": false,
+      "desc": "徕卡 Q 经典现代直出 · 锐利通透与高级色彩层次",
+      "scene": "都市街拍",
+      "size": 13,
+      "file": "luts/leica-qclassic.lut3d",
+      "swatches": [
+        "#16202a",
+        "#e7d1af",
+        "#f59243",
+        "#9ed28d",
+        "#bcd0e2"
+      ]
+    },
+    {
+      "id": "leica-ccd",
+      "title": "Leica CCD",
+      "zh": "徕卡 CCD",
+      "en": "Leica CCD",
+      "code": "CCD",
+      "category": "leica",
+      "bw": false,
+      "desc": "老 CCD 质感 · 浓郁红蓝响应与微暖怀旧层次",
+      "scene": "复古街景 / 晴天",
+      "size": 13,
+      "file": "luts/leica-ccd.lut3d",
+      "swatches": [
+        "#241837",
+        "#e2a88a",
+        "#ee7c2c",
+        "#209938",
+        "#2291f5"
+      ]
+    },
+    {
+      "id": "night-scenery",
+      "title": "Night Scenery",
+      "zh": "夜景风光",
+      "en": "Night Scenery",
+      "code": "NIGHT",
+      "category": "mood",
+      "bw": false,
+      "desc": "夜景风光专属 · 压住杂光发黄、提纯冷夜色阶",
+      "scene": "城市夜景 / 蓝调",
+      "size": 13,
+      "file": "luts/night-scenery.lut3d",
+      "swatches": [
+        "#232127",
+        "#e1b887",
+        "#f17d25",
+        "#309b3a",
+        "#42a0e8"
+      ]
+    },
+    {
+      "id": "natural-landscape",
+      "title": "Natural Landscape",
+      "zh": "风光自然",
+      "en": "Natural Landscape",
+      "code": "LAND",
+      "category": "mood",
+      "bw": false,
+      "desc": "自然风光通透优化 · 蓝绿清澈、不过度失真",
+      "scene": "山海 / 自然风光",
+      "size": 13,
+      "file": "luts/natural-landscape.lut3d",
+      "swatches": [
+        "#1e2528",
+        "#cea480",
+        "#d9762d",
+        "#167b28",
+        "#2c83b5"
+      ]
+    },
+    {
+      "id": "cinema-teal",
+      "title": "Cinema Teal",
+      "zh": "电影青橙",
+      "en": "Cinema Teal",
+      "code": "TEAL",
+      "category": "mood",
+      "bw": false,
+      "desc": "经典青橙电影调色 · 冷暗部配暖肤色高光",
+      "scene": "电影感 / 城市",
+      "size": 13,
+      "file": "luts/cinema-teal.lut3d",
+      "swatches": [
+        "#051328",
+        "#e2ad8f",
+        "#f17531",
+        "#2ca047",
+        "#14a0ec"
+      ]
+    },
+    {
+      "id": "film-look",
+      "title": "Film Look",
+      "zh": "电影质感",
+      "en": "Film Look",
+      "code": "FILM",
+      "category": "mood",
+      "bw": false,
+      "desc": "通用电影感曲线 · 微抬黑位与胶片高光滚降",
+      "scene": "日常电影氛围",
+      "size": 13,
+      "file": "luts/film-look.lut3d",
+      "swatches": [
+        "#0d131f",
+        "#e4a173",
+        "#fe6500",
+        "#079c22",
+        "#078efe"
+      ]
+    },
+    {
+      "id": "soft-matte",
+      "title": "Soft Matte",
+      "zh": "柔和哑光",
+      "en": "Soft Matte",
+      "code": "MATTE",
+      "category": "mood",
+      "bw": false,
+      "desc": "柔和哑光暗部 · 轻雾褪色质感、温柔情绪片",
+      "scene": "情绪人像 / 阴天",
+      "size": 13,
+      "file": "luts/soft-matte.lut3d",
+      "swatches": [
+        "#24252a",
+        "#d1ab91",
+        "#d48953",
+        "#53935c",
+        "#5a97cb"
+      ]
+    },
+    {
+      "id": "moonlight",
+      "title": "Moonlight",
+      "zh": "月光冷调",
+      "en": "Moonlight",
+      "code": "MOON",
+      "category": "mood",
+      "bw": false,
+      "desc": "月光清冷蓝调 · 静谧低饱和夜色与海边清冷风",
+      "scene": "海边 / 清冷氛围",
+      "size": 13,
+      "file": "luts/moonlight.lut3d",
+      "swatches": [
+        "#08212b",
+        "#ecbb8a",
+        "#ee823f",
+        "#379c53",
+        "#419dba"
+      ]
+    },
+    {
+      "id": "fuji-acros-100",
+      "title": "Fuji Acros 100",
+      "zh": "富士 Acros 100 黑白",
+      "en": "Fujifilm Acros 100",
+      "code": "ACR",
+      "category": "bw",
+      "bw": true,
+      "desc": "旗舰级细腻黑白 · 阶调丝滑、暗部富有质感",
+      "scene": "黑白人像 / 光影",
+      "size": 33,
+      "file": "luts/fuji-acros-100.lut3d",
+      "swatches": [
+        "#1e1e1e",
+        "#b7b7b7",
+        "#909090",
+        "#797979",
+        "#8b8b8b"
+      ]
+    },
+    {
+      "id": "kodak-trix-400",
+      "title": "Kodak Tri-X 400",
+      "zh": "柯达 Tri-X 400 黑白",
+      "en": "Kodak Tri-X 400",
+      "code": "TX4",
+      "category": "bw",
+      "bw": true,
+      "desc": "经典硬派街拍黑白 · 反差凌厉、新闻摄影味",
+      "scene": "街头抓拍黑白",
+      "size": 13,
+      "file": "luts/kodak-trix-400.lut3d",
+      "swatches": [
+        "#1b1b1b",
+        "#bababa",
+        "#999999",
+        "#747474",
+        "#858585"
+      ]
+    },
+    {
+      "id": "ricoh-gr3-hibw",
+      "title": "Ricoh GR3 Hi-BW",
+      "zh": "理光 GR3 高反差黑白",
+      "en": "Ricoh GR3 Hi-BW",
+      "code": "HiBW",
+      "category": "bw",
+      "bw": true,
+      "desc": "高反差街头黑白 · 粗粝戏剧光影冲击",
+      "scene": "高反差街头",
+      "size": 13,
+      "file": "luts/ricoh-gr3-hibw.lut3d",
+      "swatches": [
+        "#000000",
+        "#f0f0f0",
+        "#bfbfbf",
+        "#454545",
+        "#c3c3c3"
+      ]
+    },
+    {
+      "id": "leica-mono",
+      "title": "Leica Mono",
+      "zh": "徕卡黑白",
+      "en": "Leica Mono",
+      "code": "MONO",
+      "category": "bw",
+      "bw": true,
+      "desc": "单色传感器影调 · 高光润泽、黑白极简",
+      "scene": "极简黑白",
+      "size": 13,
+      "file": "luts/leica-mono.lut3d",
+      "swatches": [
+        "#1c1c1c",
+        "#c0c0c0",
+        "#aeaeae",
+        "#626262",
+        "#727272"
+      ]
+    },
+    {
+      "id": "vintage-portrait",
+      "title": "Vintage Portrait",
+      "zh": "复古人像",
+      "en": "Vintage Portrait",
+      "code": "VINT",
+      "category": "bw",
+      "bw": true,
+      "desc": "复古低反差老照片单色调 · 柔和怀旧情绪氛围",
+      "scene": "复古情绪人像",
+      "size": 13,
+      "file": "luts/vintage-portrait.lut3d",
+      "swatches": [
+        "#1f1f1f",
+        "#c4c4c4",
+        "#9a9a9a",
+        "#888888",
+        "#919191"
+      ]
+    }
+  ]
+}
