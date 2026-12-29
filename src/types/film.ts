@@ -1,4 +1,4 @@
-export type LutCategory = 'all' | 'portrait' | 'fuji' | 'kodak' | 'ricoh' | 'leica' | 'mood' | 'bw';
+export type LutCategory = 'all' | 'fav' | 'portrait' | 'fuji' | 'kodak' | 'ricoh' | 'leica' | 'mood' | 'bw';
 
 export interface LutEntry {
   id: string;
@@ -6,7 +6,7 @@ export interface LutEntry {
   zh: string;
   en: string;
   code: string;
-  category: Exclude<LutCategory, 'all'>;
+  category: Exclude<LutCategory, 'all' | 'fav'>;
   bw: boolean;
   desc: string;
   scene: string;

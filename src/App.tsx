@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Settings2,
   Sparkles,
+  Star,
   Sun,
   SwitchCamera,
   Timer,
@@ -59,6 +60,7 @@ import { FilmRollSheet } from './components/FilmRollSheet';
 type DeckTab = 'filter' | 'tone' | 'texture' | 'frame';
 
 const RECIPE_STORAGE_KEY = 'junecam_recipe_v1';
+const FAVS_STORAGE_KEY = 'junecam_favs_v1';
 
 const SAMPLES = [
   { id: 'cafe', label: '人像', path: './samples/cafe_portrait.jpg' },
@@ -68,6 +70,7 @@ const SAMPLES = [
 
 const CATEGORIES: { key: LutCategory; label: string }[] = [
   { key: 'all', label: '全部 35' },
+  { key: 'fav', label: '常用' },
   { key: 'portrait', label: '人像' },
   { key: 'fuji', label: '富士' },
   { key: 'kodak', label: '柯达' },
@@ -233,6 +236,19 @@ function loadSavedRecipe(): { recipe: FilmRecipe; format: ExportFormat } {
   return { recipe: DEFAULT_RECIPE, format: 'jpeg98' };
 }
 
+function loadSavedFavorites(): string[] {
+  try {
+    const raw = localStorage.getItem(FAVS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.filter((x) => typeof x === 'string');
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
 interface DevelopJob {
   id: string;
   rawBlob: Blob;
@@ -248,10 +264,15 @@ interface DevelopJob {
 export default function App() {
   const initialPrefs = useMemo(() => loadSavedRecipe(), []);
 
-  // 35 Unified LUTs
+  // 35 Unified LUTs & Pinned Favorites
   const [luts, setLuts] = useState<LutEntry[]>([]);
+  const [favorites, setFavorites] = useState<string[]>(() => loadSavedFavorites());
   const [filterCat, setFilterCat] = useState<LutCategory>('all');
   const [activeLutData, setActiveLutData] = useState<LoadedLut3D | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number; lutLabel: string } | null>(null);
+  const [offlineCached, setOfflineCached] = useState<boolean>(
+    () => typeof navigator !== 'undefined' && Boolean(navigator.serviceWorker?.controller)
+  );
 
   // Camera-First Mode ('camera' by default!)
   const [mode, setMode] = useState<'camera' | 'photo'>('camera');
@@ -319,6 +340,10 @@ export default function App() {
   const countdownIntervalRef = useRef<number | null>(null);
   const swipeHudTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
+  const cardLongPressRef = useRef<{ timer: number | null; triggered: boolean }>({
+    timer: null,
+    triggered: false,
+  });
   const pointerStartRef = useRef<{
     x: number;
     y: number;
@@ -709,11 +734,57 @@ export default function App() {
     [muted, patchRecipe, luts, showSwipeHud]
   );
 
+  // Listen for Service Worker readiness (offline PWA cache)
+  useEffect(() => {
+    const onSwReady = () => setOfflineCached(true);
+    window.addEventListener('junecam-sw-ready', onSwReady);
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.ready
+        .then(() => setOfflineCached(true))
+        .catch(() => {});
+    }
+    return () => window.removeEventListener('junecam-sw-ready', onSwReady);
+  }, []);
+
+  const favSet = useMemo(() => new Set(favorites), [favorites]);
+
+  const toggleFavorite = useCallback(
+    (id: string) => {
+      playDialTick(muted);
+      setFavorites((prev) => {
+        const exists = prev.includes(id);
+        const next = exists ? prev.filter((x) => x !== id) : [id, ...prev];
+        try {
+          localStorage.setItem(FAVS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        const entry = luts.find((l) => l.id === id);
+        if (entry) {
+          showToast(exists ? `已取消置顶：${entry.zh}` : `已收藏置顶：${entry.zh}`);
+        }
+        return next;
+      });
+    },
+    [muted, luts, showToast]
+  );
+
   const visibleStripLuts = useMemo(() => {
-    return luts
-      .map((lut, idx) => ({ lut, num: idx + 1 }))
-      .filter(({ lut }) => filterCat === 'all' || lut.category === filterCat);
-  }, [luts, filterCat]);
+    const mapped = luts.map((lut, idx) => ({ lut, num: idx + 1, isFav: favSet.has(lut.id) }));
+    if (filterCat === 'fav') {
+      return favorites
+        .map((id) => mapped.find((m) => m.lut.id === id))
+        .filter((x): x is { lut: LutEntry; num: number; isFav: boolean } => Boolean(x));
+    }
+    const list = mapped.filter(({ lut }) => filterCat === 'all' || lut.category === filterCat);
+    if (filterCat === 'all') {
+      list.sort((a, b) => {
+        if (a.isFav && b.isFav) return favorites.indexOf(a.lut.id) - favorites.indexOf(b.lut.id);
+        return Number(b.isFav) - Number(a.isFav) || a.num - b.num;
+      });
+    }
+    return list;
+  }, [luts, favSet, favorites, filterCat]);
 
   const stepFilter = useCallback(
     (dir: 1 | -1) => {
@@ -757,6 +828,127 @@ export default function App() {
       }
     },
     [showToast]
+  );
+
+  // Smart Single-Photo Edit OR Multi-Photo 1:1 Full-Res Batch Grading!
+  const handleSelectedPhotos = useCallback(
+    async (fileList: FileList | File[]) => {
+      const images = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+      if (images.length === 0) return;
+
+      if (images.length === 1) {
+        await handlePhotoFile(images[0]);
+        return;
+      }
+
+      const engine = engineRef.current;
+      if (!engine) {
+        showToast('GPU 渲染引擎未就绪', false);
+        return;
+      }
+
+      const recipeSnap: FilmRecipe = { ...recipe };
+      const lutDataSnap = activeLutData;
+      const lutLabelSnap = activeLutEntry ? activeLutEntry.zh : '原图直出';
+      const lutCodeSnap = activeLutEntry ? activeLutEntry.code : 'ORIG';
+      const formatSnap = exportFormat;
+
+      setBatchProgress({ done: 0, total: images.length, lutLabel: lutLabelSnap });
+      let successCount = 0;
+
+      for (let i = 0; i < images.length; i++) {
+        const file = images[i];
+        try {
+          const decoded = await decodePhotoFromBlob(file, file.name, `batch-${Date.now()}-${i}`, false);
+          const result = await engine.exportFullResolution({
+            sourcePhoto: decoded,
+            recipe: recipeSnap,
+            lut: lutDataSnap,
+            format: formatSnap,
+            lutLabel: lutLabelSnap,
+            lutCode: lutCodeSnap,
+          });
+
+          const outUrl = URL.createObjectURL(result.blob);
+          const thumbBlob = await new Promise<Blob>((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => {
+              const tw = 260;
+              const th = Math.max(140, Math.round((img.height / img.width) * tw));
+              const tc = document.createElement('canvas');
+              tc.width = tw;
+              tc.height = th;
+              tc.getContext('2d')!.drawImage(img, 0, 0, tw, th);
+              tc.toBlob((b) => (b ? resolve(b) : reject(new Error('thumb failed'))), 'image/jpeg', 0.82);
+            };
+            img.onerror = () => reject(new Error('thumb decode failed'));
+            img.src = outUrl;
+          });
+
+          const ext = formatSnap === 'png-lossless' ? 'png' : 'jpg';
+          const base = file.name.replace(/\.[^.]+$/, '');
+          const filename = `${base}_junecam_${lutCodeSnap}.${ext}`;
+          const shotId = `batch-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`;
+
+          const record: StoredShotRecord = {
+            id: shotId,
+            createdAt: Date.now() + i,
+            name: filename,
+            sourceName: file.name,
+            sourceWidth: decoded.naturalWidth,
+            sourceHeight: decoded.naturalHeight,
+            sourceMime: decoded.mimeType,
+            sourceBlob: file,
+            outputWidth: result.width,
+            outputHeight: result.height,
+            exportFormat: formatSnap,
+            outputBytes: result.blob.size,
+            outputBlob: result.blob,
+            thumbBlob,
+            recipe: recipeSnap,
+            exifDateIso: decoded.exif.dateTimeOriginal?.toISOString() ?? null,
+            cameraModel: decoded.exif.cameraModel,
+          };
+
+          saveShotToDb(record).catch((err) => console.warn('Batch IndexedDB save failed:', err));
+
+          const shot: FilmRollShot = {
+            id: record.id,
+            createdAt: record.createdAt,
+            name: filename,
+            thumbUrl: URL.createObjectURL(thumbBlob),
+            sourceBlob: file,
+            sourceName: file.name,
+            sourceWidth: decoded.naturalWidth,
+            sourceHeight: decoded.naturalHeight,
+            sourceMime: decoded.mimeType,
+            recipe: recipeSnap,
+            outputWidth: result.width,
+            outputHeight: result.height,
+            exportFormat: formatSnap,
+            outputBytes: result.blob.size,
+            outputUrl: outUrl,
+            blob: result.blob,
+          };
+
+          URL.revokeObjectURL(decoded.objectUrl);
+          setFilmRoll((prev) => [shot, ...prev]);
+          successCount++;
+        } catch (err) {
+          console.error(`Batch failed for ${file.name}:`, err);
+        }
+        setBatchProgress({ done: i + 1, total: images.length, lutLabel: lutLabelSnap });
+      }
+
+      setBatchProgress(null);
+      if (successCount > 0) {
+        showToast(`已完成 ${successCount} 张原画质批量套色，已存入左下角图库`);
+      } else {
+        showToast('批量套色失败，请检查所选图片格式', false);
+      }
+      ensureCameraAlive();
+    },
+    [handlePhotoFile, recipe, activeLutData, activeLutEntry, exportFormat, showToast, ensureCameraAlive]
   );
 
   const handleCustomLutFile = useCallback(
@@ -1231,12 +1423,13 @@ export default function App() {
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
-        const f = e.dataTransfer.files?.[0];
-        if (!f) return;
-        if (/\.(cube|yf4)$/i.test(f.name)) {
-          handleCustomLutFile(f);
-        } else if (f.type.startsWith('image/')) {
-          handlePhotoFile(f);
+        const files = e.dataTransfer.files;
+        if (!files || files.length === 0) return;
+        const first = files[0];
+        if (files.length === 1 && /\.(cube|yf4)$/i.test(first.name)) {
+          handleCustomLutFile(first);
+        } else {
+          handleSelectedPhotos(files);
         }
       }}
     >
@@ -1249,10 +1442,12 @@ export default function App() {
         ref={fileInputRef}
         type="file"
         accept="image/*"
+        multiple
         style={{ display: 'none' }}
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) handlePhotoFile(f);
+          if (e.target.files && e.target.files.length > 0) {
+            handleSelectedPhotos(e.target.files);
+          }
           e.target.value = '';
         }}
       />
@@ -1407,6 +1602,35 @@ export default function App() {
                 <span>快门与提示音效</span>
                 <span className={`setting-state ${!muted ? 'on' : ''}`}>
                   {muted ? '静音' : '开启'}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="setting-row"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  fileInputRef.current?.click();
+                }}
+              >
+                <span>相册多图批量套色</span>
+                <span className="setting-state">支持多选 1:1</span>
+              </button>
+              <button
+                type="button"
+                className="setting-row"
+                onClick={() => {
+                  if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+                    navigator.serviceWorker.controller.postMessage({ type: 'PRECACHE_ALL' });
+                    setOfflineCached(true);
+                    showToast('已离线缓存 35 款滤镜，断网也可拍照');
+                  } else {
+                    showToast('线上 HTTPS 版本已自动开启离线拍照缓存');
+                  }
+                }}
+              >
+                <span>PWA 离线拍照</span>
+                <span className={`setting-state ${offlineCached ? 'on' : ''}`}>
+                  {offlineCached ? '35 款已就绪' : '线上自动开启'}
                 </span>
               </button>
               <button
@@ -1725,6 +1949,15 @@ export default function App() {
           {holdingOriginal && <div className="swipe-hud glass-pill">原图（松手恢复滤镜）</div>}
           {!holdingOriginal && swipeHud && <div className="swipe-hud glass-pill">{swipeHud}</div>}
 
+          {batchProgress && (
+            <div className="batch-progress-pill glass-pill" role="status">
+              <Loader2 size={14} color="var(--accent-amber)" style={{ animation: 'spin 0.9s linear infinite' }} />
+              <span>
+                批量 1:1 套色中 {batchProgress.done}/{batchProgress.total} · {batchProgress.lutLabel}
+              </span>
+            </div>
+          )}
+
           {mode === 'camera' && cameraState !== 'active' && (
             <div className="camera-fallback">
               <div className="fallback-card glass-pill">
@@ -1855,14 +2088,18 @@ export default function App() {
             {deckTab === 'filter' && (
               <>
                 <div className="h-scroll-row">
-                  {CATEGORIES.map((c) => (
+                  {CATEGORIES.filter((c) => c.key !== 'fav' || favorites.length > 0).map((c) => (
                     <button
                       key={c.key}
                       type="button"
                       className={`cat-pill ${filterCat === c.key ? 'active' : ''}`}
                       onClick={() => setFilterCat(c.key)}
                     >
-                      {c.key === 'all' ? `全部 ${luts.length}` : c.label}
+                      {c.key === 'all'
+                        ? `全部 ${luts.length}`
+                        : c.key === 'fav'
+                          ? `常用 ${favorites.length}`
+                          : c.label}
                     </button>
                   ))}
                   <button
@@ -1900,7 +2137,7 @@ export default function App() {
                     </button>
                   )}
 
-                  {visibleStripLuts.map(({ lut, num }) => {
+                  {visibleStripLuts.map(({ lut, num, isFav }) => {
                     const isSelected = recipe.lutId === lut.id;
                     return (
                       <button
@@ -1908,12 +2145,55 @@ export default function App() {
                         type="button"
                         role="option"
                         aria-selected={isSelected}
-                        className={`film-card ${isSelected ? 'active' : ''}`}
-                        onClick={() => selectLut(lut.id)}
+                        title={`${lut.zh}（长按或右键可收藏置顶）`}
+                        className={`film-card ${isSelected ? 'active' : ''} ${isFav ? 'pinned-fav' : ''}`}
+                        onPointerDown={() => {
+                          cardLongPressRef.current.triggered = false;
+                          if (cardLongPressRef.current.timer) {
+                            window.clearTimeout(cardLongPressRef.current.timer);
+                          }
+                          cardLongPressRef.current.timer = window.setTimeout(() => {
+                            cardLongPressRef.current.triggered = true;
+                            toggleFavorite(lut.id);
+                          }, 460);
+                        }}
+                        onPointerUp={() => {
+                          if (cardLongPressRef.current.timer) {
+                            window.clearTimeout(cardLongPressRef.current.timer);
+                            cardLongPressRef.current.timer = null;
+                          }
+                        }}
+                        onPointerMove={() => {
+                          if (cardLongPressRef.current.timer) {
+                            window.clearTimeout(cardLongPressRef.current.timer);
+                            cardLongPressRef.current.timer = null;
+                          }
+                        }}
+                        onPointerCancel={() => {
+                          if (cardLongPressRef.current.timer) {
+                            window.clearTimeout(cardLongPressRef.current.timer);
+                            cardLongPressRef.current.timer = null;
+                          }
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          toggleFavorite(lut.id);
+                        }}
+                        onClick={() => {
+                          if (cardLongPressRef.current.triggered) {
+                            cardLongPressRef.current.triggered = false;
+                            return;
+                          }
+                          selectLut(lut.id);
+                        }}
                       >
                         <div className="film-card-top">
                           <span>{String(num).padStart(2, '0')}</span>
-                          <span>{lut.size}³</span>
+                          {isFav ? (
+                            <Star size={10} color="var(--accent-amber)" fill="var(--accent-amber)" />
+                          ) : (
+                            <span>{lut.size}³</span>
+                          )}
                         </div>
                         <div className="film-swatches">
                           {lut.swatches.map((hex, i) => (
@@ -2158,7 +2438,7 @@ export default function App() {
               <button
                 type="button"
                 className="circle-action-btn"
-                title="从相册导入原图调色"
+                title="从相册选 1 张修图，或多选批量 1:1 套色"
                 onClick={() => fileInputRef.current?.click()}
               >
                 <ImagePlus size={19} />
@@ -2191,8 +2471,10 @@ export default function App() {
         <LutLibrarySheet
           open={libOpen}
           luts={luts}
+          favorites={favorites}
           activeLutId={recipe.lutId}
           onSelectLut={(id) => selectLut(id, true)}
+          onToggleFavorite={toggleFavorite}
           onImportCustomLut={handleCustomLutFile}
           onClose={() => setLibOpen(false)}
         />
